@@ -88,7 +88,8 @@ logger = logging.getLogger("PowerFun")
 
 # LLM prompt 缓存版本号：prompt 结构变更时 +1，旧版本缓存视为无效
 # 5.0.2 F6：比赛参照池/技术语义/比赛计划/点评指令变更，13 → 14（旧缓存安全未命中）
-LLM_PROMPT_VERSION = 14
+# 6.1：标准深析改为读取完整归档自述，与重点报告共用原文，14 → 15。
+LLM_PROMPT_VERSION = 15
 
 
 def parse_args():
@@ -125,8 +126,15 @@ def parse_args():
     parser.add_argument("--test-data", type=str, default=None, help="使用本地测试数据文件 (跳过 API 拉取)")
     parser.add_argument("--deep-analyze", type=str, default=None,
                         help="对指定跑步做深度分析（日期 YYYY-MM-DD、latest 或关键词）")
+    parser.add_argument("--focus-analyze", type=str, default=None,
+                        help="6.0：对指定跑步生成重点专项分析报告（基于 FIT record 确定性分析；"
+                             "日期 YYYY-MM-DD、latest 或关键词）。与 --deep-analyze/--deep-analyze-all/"
+                             "--fetch-new 互斥；不更新综合报告、不动标准深析缓存")
+    parser.add_argument("--compare-to", type=str, default=None,
+                        help="6.2：重点报告指定参照活动（活动 ID、日期 YYYY-MM-DD 或标题关键词）；"
+                             "需配合 --focus-analyze，找不到或多候选时停止，不自动替换")
     parser.add_argument("--force", action="store_true",
-                        help="强制重新调用 LLM 并覆盖缓存（仅 --deep-analyze 有效）")
+                        help="强制重新调用 LLM 并覆盖缓存（--deep-analyze / --focus-analyze 有效）")
     parser.add_argument("--deep-analyze-all", action="store_true",
                         help="对所有跑步批量生成深析报告")
     parser.add_argument("--deep-only", action="store_true",
@@ -144,11 +152,24 @@ def parse_args():
     parser.add_argument("--stage", type=str, default=None,
                         help="隔离输出目录（仅 --fetch-new 有效）：原始响应、处理结果和分圈全部写入该目录，不覆盖正式 data/")
     parser.add_argument("--user-note", type=str, default=None,
-                        help="跑者体感备注（仅 --deep-analyze 模式有效，将与客观数据一起提交给 AI 综合分析）")
+                        help="跑者自述；首次提交后按活动归档。未传时自动读取归档，供深析/重点报告复用")
 
     args = parser.parse_args()
+    if args.compare_to and not args.focus_analyze:
+        parser.error("--compare-to 需配合 --focus-analyze 使用")
     if args.deep_only and not (args.deep_analyze or args.deep_analyze_all):
         parser.error("--deep-only 需配合 --deep-analyze 或 --deep-analyze-all 使用")
+    if args.focus_analyze:
+        if args.deep_analyze or args.deep_analyze_all:
+            parser.error("--focus-analyze 与 --deep-analyze/--deep-analyze-all 互斥，请分开运行")
+        if args.fetch_new:
+            parser.error("--focus-analyze 与 --fetch-new 互斥，请先完成增量拉取")
+        if args.dry_run:
+            parser.error("--focus-analyze 与 --dry-run 互斥")
+    if args.llm_response and not (args.deep_analyze or args.focus_analyze):
+        parser.error("--llm-response 需配合 --deep-analyze 或 --focus-analyze 使用")
+    if args.prepare_llm and not (args.deep_analyze or args.focus_analyze):
+        parser.error("--prepare-llm 需配合 --deep-analyze 或 --focus-analyze 使用")
     return args
 
 
@@ -572,8 +593,10 @@ def _generate_deep_report(df: pd.DataFrame, target_run: pd.Series,
     from src.analysis_report import AnalysisReportGenerator
     from src.chart_generator import ChartGenerator
 
-    # 加载分圈数据
+    # 加载分圈数据；新自述先归档，未传自述时复用该活动的归档原文。
     activity_id = target_run.get('activity_id')
+    from src.runner_notes import resolve_runner_note
+    user_note = resolve_runner_note(target_run, user_note, report_dir=output_dir)
     target_ts = pd.Timestamp(target_run.get('date'))  # 目标日期，用于排除未来数据污染
     lap_data = {}
     recent_laps = []
@@ -715,11 +738,55 @@ def _print_summary(stats: dict):
     print("=" * 50)
 
 
+def _select_activity(df: pd.DataFrame, query: str) -> pd.Series:
+    """按 ID / latest / 日期 / 标题关键词选择唯一活动；0 条或多条时停止。"""
+    matched = pd.DataFrame()
+    query = str(query).strip()
+
+    if query.lower() == 'latest':
+        # 字面量 latest：取 parquet 中时间戳最新的一次跑步
+        # （按精确时间戳匹配；同日多场时取最晚一场，如接力赛一天多棒）
+        matched = df[df['date'] == df['date'].max()]
+    elif query.isdigit():
+        matched = df[df['activity_id'].astype(str) == query]
+    else:
+        # 尝试日期格式匹配
+        try:
+            target_date = pd.Timestamp(query)
+            matched = df[df['date'].dt.date == target_date.date()]
+        except (ValueError, TypeError, OverflowError):
+            pass
+
+        # 标题先匹配独立名称段（“横店马拉松”不会被“浙江横店马拉松”稀释），
+        # 无精确名称段时再用关键词；最终仍多候选则按既有规则停止。
+        if matched.empty:
+            titles = df['title'].fillna('').astype(str)
+            exact_part = titles.apply(lambda title: any(
+                part.strip().casefold() == query.casefold()
+                for part in title.replace('－', '-').split('-')))
+            matched = df[exact_part]
+            if matched.empty:
+                matched = df[titles.str.contains(query, case=False, na=False, regex=False)]
+
+    if len(matched) == 0:
+        logger.error(f"未找到匹配的跑步记录: {query}")
+        sys.exit(1)
+    elif len(matched) > 1:
+        logger.error(f"匹配到 {len(matched)} 条记录，请更精确地指定：")
+        for _, r in matched.iterrows():
+            date_str = r['date'].strftime('%Y-%m-%d') if pd.notna(r.get('date')) else 'unknown'
+            logger.error(f"  - {date_str} {r.get('title', '')}")
+        sys.exit(1)
+
+    return matched.iloc[0]
+
+
 def _run_reports(df: pd.DataFrame, output_dir: Path, stats: dict,
                  dry_run: bool, deep_analyze: str, deep_analyze_all: bool,
                  max_hr: int, resting_hr: int, user_note: str = None,
                  fetcher=None, force: bool = False,
-                 response_path: str = None, deep_only: bool = False) -> None:
+                 response_path: str = None, deep_only: bool = False,
+                 focus_analyze: str = None, compare_to: str = None) -> None:
     """从 parquet 数据生成报告（跑步分析报告 + 深度分析报告）
 
     这是报告的统一入口。正常模式和 --load-parquet 模式都走这条路。
@@ -749,6 +816,95 @@ def _run_reports(df: pd.DataFrame, output_dir: Path, stats: dict,
     ensure_report_assets(output_dir)
 
     # ----------------------------------------------------------
+    # --focus-analyze 模式（6.0）：重点专项分析报告，只读 FIT/record 缓存，
+    # 不更新综合报告、不动标准深析缓存；互斥校验在 parse_args 完成
+    # ----------------------------------------------------------
+    if focus_analyze:
+        from src.focus_analysis import FocusError, parse_brief, render_focus_html
+        from src.focus_analysis import build_record_analysis, resolve_focus_llm
+        from src.focus_comparison import (
+            build_comparison, select_automatic_reference, unavailable_comparison,
+        )
+
+        target_run = _select_activity(df, focus_analyze)
+        from src.runner_notes import resolve_runner_note
+        user_note = resolve_runner_note(target_run, user_note, report_dir=output_dir)
+        logger.info(f"🎯 重点专项分析: {target_run.get('title', '')} ({target_run.get('date', '')})")
+
+        # 人工课型/分段配置与比赛计划按双方各自活动独立加载。
+        from src.activity_overrides import load_activity_overrides
+        from src.race_plans import load_race_plan
+        overrides = load_activity_overrides()
+
+        def build_activity_analysis(row, force_analysis=False):
+            activity_override = overrides.get(str(row.get('activity_id'))) or None
+            try:
+                activity_plan = load_race_plan(str(row.get('date'))[:10])
+            except Exception as e:
+                logger.warning(f"race plan 加载失败，按无比赛计划处理: {e}")
+                activity_plan = None
+            return build_record_analysis(
+                row, override=activity_override, race_plan=activity_plan,
+                force=force_analysis, fetcher=fetcher)
+
+        analysis_dir = output_dir / "PowerFun_Reports"
+        analysis_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            record_analysis = build_activity_analysis(target_run, force_analysis=force)
+        except FocusError as e:
+            logger.error(f"重点专项分析失败: {e}")
+            sys.exit(1)
+
+        # 指定参照优先；自动参照只从目标开始前的同生效课型活动中选择。
+        if compare_to:
+            reference_run = _select_activity(df, compare_to)  # 找不到／歧义直接停止
+            try:
+                reference_analysis = build_activity_analysis(reference_run)
+                comparison = build_comparison(
+                    target_run, record_analysis, reference_run, reference_analysis,
+                    explicit=True)
+                logger.info(f"🔁 指定参照: {reference_run.get('title', '')} "
+                            f"({reference_run.get('activity_id')})")
+            except FocusError as e:
+                logger.warning(f"参照活动不可用，主报告继续: {e}")
+                comparison = unavailable_comparison(
+                    f'参照活动 FIT 获取或分析失败：{e}', reference_run, explicit=True)
+        else:
+            reference_run, reference_analysis, reason = select_automatic_reference(
+                df, target_run, record_analysis, build_activity_analysis)
+            if reference_run is None:
+                comparison = unavailable_comparison('暂无可比活动')
+                logger.info(f"🔁 暂无可比活动: {reason.get('rule')}")
+            else:
+                comparison = build_comparison(
+                    target_run, record_analysis, reference_run, reference_analysis,
+                    selection_reason=reason)
+                logger.info(f"🔁 自动参照: {reference_run.get('title', '')} "
+                            f"({reference_run.get('activity_id')})")
+
+        try:
+            resolved = resolve_focus_llm(record_analysis, target_run, user_note,
+                                         force=force, response_path=response_path,
+                                         comparison=comparison)
+        except FocusError as e:
+            logger.error(f"重点专项分析失败: {e}")
+            sys.exit(1)
+        if resolved is None:
+            # 第一阶段：request.md 已写出，等待 KimiWork 生成 response
+            return
+
+        llm_report, model = resolved
+        brief = parse_brief(llm_report)
+        html_path = render_focus_html(record_analysis, llm_report, target_run,
+                                      analysis_dir, brief=brief, model_name=model,
+                                      comparison=comparison)
+        logger.info("=" * 60)
+        logger.info(f"✅ 重点专项报告已生成: {html_path}")
+        logger.info("=" * 60)
+        return
+
+    # ----------------------------------------------------------
     # --deep-analyze / --deep-analyze-all 模式
     # ----------------------------------------------------------
     if deep_analyze or deep_analyze_all:
@@ -759,35 +915,7 @@ def _run_reports(df: pd.DataFrame, output_dir: Path, stats: dict,
         analysis_dir.mkdir(parents=True, exist_ok=True)
 
         if deep_analyze:
-            query = deep_analyze
-            matched = pd.DataFrame()
-
-            if query.strip().lower() == 'latest':
-                # 字面量 latest：取 parquet 中最新一次跑步
-                matched = df[df['date'].dt.date == df['date'].max().date()]
-            else:
-                # 尝试日期格式匹配
-                try:
-                    target_date = pd.Timestamp(query)
-                    matched = df[df['date'].dt.date == target_date.date()]
-                except (ValueError, TypeError):
-                    pass
-
-                # 如果没匹配到，尝试标题模糊匹配
-                if matched.empty:
-                    matched = df[df['title'].str.contains(query, case=False, na=False)]
-
-            if len(matched) == 0:
-                logger.error(f"未找到匹配的跑步记录: {query}")
-                sys.exit(1)
-            elif len(matched) > 1:
-                logger.error(f"匹配到 {len(matched)} 条记录，请更精确地指定：")
-                for _, r in matched.iterrows():
-                    date_str = r['date'].strftime('%Y-%m-%d') if pd.notna(r.get('date')) else 'unknown'
-                    logger.error(f"  - {date_str} {r.get('title', '')}")
-                sys.exit(1)
-
-            target_run = matched.iloc[0]
+            target_run = _select_activity(df, deep_analyze)
             logger.info(f"🎯 深度分析: {target_run.get('title', '')} ({target_run.get('date', '')})")
 
             # 在深度分析分支创建可复用 fetcher（如主流程未提供）
@@ -935,7 +1063,8 @@ def _main_inner(args):
                      args.deep_analyze, args.deep_analyze_all,
                      args.max_hr, args.resting_hr, user_note=args.user_note,
                      fetcher=fetcher, force=args.force,
-                     response_path=args.llm_response, deep_only=args.deep_only)
+                     response_path=args.llm_response, deep_only=args.deep_only,
+                     focus_analyze=args.focus_analyze, compare_to=args.compare_to)
         return
 
     # ==========================================================
@@ -1057,7 +1186,8 @@ def _main_inner(args):
                  args.deep_analyze, args.deep_analyze_all,
                  args.max_hr, args.resting_hr, user_note=args.user_note,
                  force=args.force,
-                 response_path=args.llm_response, deep_only=args.deep_only)
+                 response_path=args.llm_response, deep_only=args.deep_only,
+                 focus_analyze=args.focus_analyze, compare_to=args.compare_to)
 
 
 if __name__ == "__main__":

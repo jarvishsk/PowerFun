@@ -135,6 +135,20 @@ def select_pa_hr_scope(category: str, laps: list, lap_start=None, lap_end=None) 
             'reason': None, 'laps': segment}
 
 
+def eff_temp_c(row_data) -> Optional[float]:
+    """有效气温（°C）：优先 Connect 活动天气（气象站实测），
+    缺失时回退手表温度中值（手表冷天系统性偏高 7~10°C，仅作兜底）。
+    2026-12-17 起全分析层统一经此函数取气温。"""
+    w = row_data.get('weather_temp_c')
+    if w is not None and not pd.isna(w):
+        return float(w)
+    min_temp = row_data.get('min_temperature')
+    max_temp = row_data.get('max_temperature')
+    if min_temp is None or max_temp is None or pd.isna(min_temp) or pd.isna(max_temp):
+        return None
+    return (float(min_temp) + float(max_temp)) / 2
+
+
 class DeepRunAnalyzer:
     """跑步深度分析器"""
 
@@ -201,12 +215,9 @@ class DeepRunAnalyzer:
         # 5.0.2 F5：结构化比赛计划赛段证据（仅当计划 category 与本场一致时计算）
         result['race_plan'] = None
         if self.race_plan and row.get('category') == self.race_plan.get('category'):
-            mn_temp = row.get('min_temperature')
-            mx_temp = row.get('max_temperature')
-            temp_mid = None
-            if (mn_temp is not None and mx_temp is not None
-                    and not pd.isna(mn_temp) and not pd.isna(mx_temp)):
-                temp_mid = round((float(mn_temp) + float(mx_temp)) / 2, 1)
+            temp_mid = self._eff_temp_c(row)
+            if temp_mid is not None:
+                temp_mid = round(temp_mid, 1)
             humidity = row.get('avg_humidity')
             if humidity is not None and pd.isna(humidity):
                 humidity = None
@@ -278,6 +289,8 @@ class DeepRunAnalyzer:
             'bmr_calories': safe(row.get('bmr_calories'), 0),
             'min_temperature': row.get('min_temperature'),
             'max_temperature': row.get('max_temperature'),
+            'weather_temp_c': row.get('weather_temp_c'),
+            'weather_humidity': row.get('weather_humidity'),
             # 分圈数据：圈数
             'lap_count': len(self.lap_data.get('current', [])) if self.lap_data else 0,
         }
@@ -702,6 +715,7 @@ class DeepRunAnalyzer:
                                if pace and hr and pace > 0 and hr > 0 else None),
                 'min_temperature': _f('min_temperature'),
                 'max_temperature': _f('max_temperature'),
+                'weather_temp_c': _f('weather_temp_c'),
                 'elevation_gain': _f('elevation_gain'),
             })
         if activities:
@@ -1238,13 +1252,15 @@ class DeepRunAnalyzer:
         return notes
 
     @staticmethod
+    def _eff_temp_c(row_data) -> Optional[float]:
+        return eff_temp_c(row_data)
+
+    @staticmethod
     def _get_temp_bucket(row_data):
         """获取温区桶（内部辅助方法）"""
-        min_temp = row_data.get('min_temperature')
-        max_temp = row_data.get('max_temperature')
-        if min_temp is None or max_temp is None or pd.isna(min_temp) or pd.isna(max_temp):
+        mid = DeepRunAnalyzer._eff_temp_c(row_data)
+        if mid is None:
             return None
-        mid = (float(min_temp) + float(max_temp)) / 2
         if mid < 15:
             return 'cool'
         elif mid <= 25:
@@ -1254,18 +1270,25 @@ class DeepRunAnalyzer:
 
     def _select_baseline(self, df_window: pd.DataFrame, temp_bucket: Optional[str],
                          freshness_days: Optional[int] = None,
-                         category: Optional[str] = None) -> tuple:
-        """三级基线选择（PRD F1）：同温区 → 不限温区 → 数据不足
+                         category: Optional[str] = None,
+                         target_temp: Optional[float] = None) -> tuple:
+        """三级基线选择（PRD F1）：温度匹配/同温区 → 不限温区 → 数据不足
 
         新鲜度门槛（最新样本距目标日 ≤ freshness_days）仅短期启用；
         长期趋势传 None = 180 天窗口全量、取消新鲜度门槛（PRD F1）。
         豁免温度过滤课型（NO_TEMP_FILTER_CATEGORIES，PRD F1）：跳过同温区 tier，
         直接不限温区池，scope='no_temp'。
 
+        温度匹配两种模式（2026-12-03 方案评审）：
+        - target_temp 传入（长期路径）：动态区间 [X-5, X+5]，替代固定温区硬边界；
+          解决固定温区"同桶温差可达10°C、跨桶差1°C被排除"的双向失真，回测达标率 70%→78%。
+        - target_temp 为 None（短期路径等）：沿用固定温区桶匹配，行为不变。
+
         Args:
             df_window: 已按时间窗口/类型筛选的候选样本（未做温区筛选）
             temp_bucket: 目标温区（None 表示目标无温区数据，跳过第一级）
             freshness_days: 新鲜度门槛天数（None 表示不要求新鲜）
+            target_temp: 目标活动气温中值（°C），传入时第一级改用 ±5°C 动态区间
 
         Returns:
             (df_baseline, baseline_scope, insufficient_reason, max_sample)
@@ -1279,6 +1302,7 @@ class DeepRunAnalyzer:
             df_temp['_temp_bucket'] = df_temp.apply(lambda r: self._get_temp_bucket(r), axis=1)
             # 无温区记录不进入基线，避免把缺失温度误判为冷天
             df_temp = df_temp[df_temp['_temp_bucket'].notna()]
+            df_temp['_temp_mid'] = df_temp.apply(lambda r: self._eff_temp_c(r), axis=1)
 
         def _fresh(d: pd.DataFrame) -> bool:
             """最新样本距目标日 ≤ freshness_days；None = 无新鲜度要求（长期全量窗口）"""
@@ -1298,10 +1322,17 @@ class DeepRunAnalyzer:
                 return pd.DataFrame(), None, '基线过旧', max_sample
             return pd.DataFrame(), None, '样本不足', max_sample
 
-        # 1. 窗口内同温区：≥10 次才直接采用；3-9 次只作为最终兜底，避免小池提前命中。
+        # 1. 窗口内温度匹配池：≥10 次才直接采用；3-9 次只作为最终兜底，避免小池提前命中。
+        #    target_temp 传入时用 [X-5, X+5] 动态区间，否则沿用固定温区桶。
         fallback = None
-        if temp_bucket is not None and '_temp_bucket' in df_temp.columns:
-            d_same = df_temp[df_temp['_temp_bucket'] == temp_bucket]
+        if '_temp_bucket' in df_temp.columns:
+            if target_temp is not None:
+                d_same = df_temp[(df_temp['_temp_mid'] >= target_temp - 5)
+                                 & (df_temp['_temp_mid'] <= target_temp + 5)]
+            elif temp_bucket is not None:
+                d_same = df_temp[df_temp['_temp_bucket'] == temp_bucket]
+            else:
+                d_same = pd.DataFrame()
             max_sample = max(max_sample, len(d_same))
             if len(d_same) >= BASELINE_MIN_SAMPLES and _fresh(d_same):
                 return d_same, 'same_temp', None, len(d_same)
@@ -1349,10 +1380,11 @@ class DeepRunAnalyzer:
         df_filtered = df_filtered[df_filtered['date'] >= cutoff_ts]
         df_filtered = df_filtered[df_filtered['date'] <= target_ts]
 
-        # 三级基线选择（PRD F1 同步）：同温区 → 不限温区 → 数据不足（长期无新鲜度门槛）
+        # 三级基线选择（PRD F1 同步 + 2026-12-03 动态温度匹配）：±5°C 温度匹配池 → 不限温区 → 数据不足（长期无新鲜度门槛）
         # LSD 等豁免课型直接不限温区池，scope='no_temp'
+        target_temp = self._eff_temp_c(row)
         df_baseline, baseline_scope, _reason, _max_sample = self._select_baseline(
-            df_filtered, temp_bucket, category=category)
+            df_filtered, temp_bucket, category=category, target_temp=target_temp)
         if df_baseline.empty:
             return pd.DataFrame(), None
         
@@ -1533,9 +1565,11 @@ class DeepRunAnalyzer:
         df_filtered = df_filtered[df_filtered['date'] >= cutoff_ts]
         df_filtered = df_filtered[df_filtered['date'] <= target_ts]
 
-        # 三级基线选择（PRD F1）：同温区(≥3次) → 不限温区(≥3次) → 数据不足（长期无新鲜度门槛）
-        # 同温区选中但月度回归护栏不过时（如秋季 mild 桶仅零星样本），降级跨温区基线再试；
-        # 护栏数值不变，仅扩大样本池，避免稀疏同温区样本阻塞长期趋势（验收 1）
+        # 三级基线选择（PRD F1 + 2026-12-03 动态温度匹配）：±5°C 温度匹配池(≥10次直接采用)
+        # → 不限温区(≥3次) → 数据不足（长期无新鲜度门槛）
+        # 温度匹配池选中但月度回归护栏不过时，降级跨温区基线再试；
+        # 护栏数值不变，仅扩大样本池，避免稀疏温度匹配样本阻塞长期趋势（验收 1）
+        target_temp = self._eff_temp_c(row)
         insufficient = None
         reg = None
         n_months = 0
@@ -1543,7 +1577,7 @@ class DeepRunAnalyzer:
         df_sel = pd.DataFrame()
         for tb in ([temp_bucket, None] if temp_bucket is not None else [None]):
             df_sel, baseline_scope, insufficient_reason, max_sample = self._select_baseline(
-                df_filtered, tb, category=category)
+                df_filtered, tb, category=category, target_temp=target_temp)
 
             # 不限样本上限：月度回归只用每月中位数，样本多不改变口径；
             # 原 30 次上限会截掉早期月份，与 PRD F1「180 天全量」冲突（验收 1 要求覆盖 4-10 月）
@@ -1564,8 +1598,9 @@ class DeepRunAnalyzer:
                 }
                 continue
 
-            # 月度分组门槛（PRD F2）：LSD 每月≥1样本纳入回归，其他类型保持≥2；总≥3有效月份不变
-            _monthly_min = 1 if category in NO_TEMP_FILTER_CATEGORIES else 2
+            # 月度分组门槛（PRD F2 + 2026-12-03）：LSD/轻松跑每月≥1样本纳入回归，其他类型保持≥2；
+            # 总≥3有效月份不变；单样本月由 LOMO 敏感性检验兜底，不与多样本月等价看待
+            _monthly_min = 1 if category in NO_TEMP_FILTER_CATEGORIES or category == 'easy_run' else 2
             reg, n_months = self._long_term_regression(df_sel, min_monthly_samples=_monthly_min)
             if reg is not None:
                 break
@@ -1684,7 +1719,7 @@ class DeepRunAnalyzer:
                 reason = f"{('，'.join(reasons))}（{sens_txt}对单月敏感，未纳入判断）"
             else:
                 reason = '，'.join(reasons)
-            evidence_reason = f'同温区基线，{reason}'
+            evidence_reason = f'温度匹配基线（目标气温±5°C），{reason}'
         else:
             # 方向指标全部对单月敏感：趋势待确认，不得退化为「稳定」
             sens_txt = '、'.join(metric_names[m] for m in direction_metrics)
@@ -1771,6 +1806,12 @@ class DeepRunAnalyzer:
             count=('avg_pace_sec', 'size'),
         ).reset_index()
 
+        # 当月平均温度（2026-12-03）：供月度点输出，审核趋势时核对温度轨迹可比性
+        # 2026-12-17 起优先 Connect 活动天气（气象站实测），手表温度仅兜底
+        df_b['_temp_mid'] = df_b.apply(lambda r: self._eff_temp_c(r), axis=1)
+        temp_stats = df_b.groupby('year_month')['_temp_mid'].mean().reset_index()
+        monthly_stats = monthly_stats.merge(temp_stats, on='year_month', how='left')
+
         # 过滤掉无效值
         monthly_stats = monthly_stats.dropna(subset=['avg_hr', 'avg_pace_sec'])
 
@@ -1802,7 +1843,7 @@ class DeepRunAnalyzer:
             'efficiency': _fit(efficiency_values),
         }
 
-        # 月度中位点（回放、敏感性与模型事实上下文用）
+        # 月度中位点（回放、敏感性与模型事实上下文用）；temp_mean 无温度数据时为 None
         monthly_points = [
             {
                 'month': str(r['year_month']),
@@ -1810,6 +1851,8 @@ class DeepRunAnalyzer:
                 'hr_median': round(float(r['avg_hr']), 1),
                 'pace_median_sec': round(float(r['avg_pace_sec']), 1),
                 'efficiency': round(3600000.0 / (float(r['avg_pace_sec']) * float(r['avg_hr'])), 2),
+                'temp_mean': (round(float(r['_temp_mid']), 1)
+                              if '_temp_mid' in r and pd.notna(r['_temp_mid']) else None),
             }
             for _, r in regress_stats.iterrows()
         ]
@@ -1911,7 +1954,8 @@ class DeepRunAnalyzer:
         }
 
         # 月斜率：月度中位数回归；≥3 个有效月份才返回，否则字段缺失（None）
-        _min_monthly = 1 if category in NO_TEMP_FILTER_CATEGORIES else 2
+        # 2026-12-03：轻松跑与 LSD 同为每月≥1样本，其余课型≥2
+        _min_monthly = 1 if category in NO_TEMP_FILTER_CATEGORIES or category == 'easy_run' else 2
         reg, _months_with_data = self._monthly_median_regression(df_win, min_monthly_samples=_min_monthly)
         if reg is not None and reg['months_in_regression'] >= YOY_MIN_MONTHS:
             result['hr_slope_per_month'] = round(reg['hr_slope'], 2)
@@ -1924,12 +1968,11 @@ class DeepRunAnalyzer:
         """夏季判定（PRD F2）：目标跑步日期在 SUMMER_MONTHS(6-9月) 或 中值气温 > 28°C"""
         if self.target_date is not None and pd.Timestamp(self.target_date).month in SUMMER_MONTHS:
             return True
-        min_temp = row.get('min_temperature')
-        max_temp = row.get('max_temperature')
         # 温度缺失不判夏季（显式 None 检查，禁止 or 数值 fallback）
-        if min_temp is None or max_temp is None or pd.isna(min_temp) or pd.isna(max_temp):
+        eff = self._eff_temp_c(row)
+        if eff is None:
             return False
-        return (float(min_temp) + float(max_temp)) / 2 > SUMMER_TEMP_THRESHOLD
+        return eff > SUMMER_TEMP_THRESHOLD
 
     def _calc_summer_yoy(self, row: pd.Series, df_all: pd.DataFrame) -> Optional[dict]:
         """夏季同比（PRD F2）：今年 6-1 至目标日 vs 去年 6-1 至去年同日（对齐月日，同温区优先）
@@ -2334,9 +2377,9 @@ class LLMReportGenerator:
         runner_note_section = ''
         if user_note:
             import html as _html
+            # 与重点专项分析共用归档原文；长自述不截断，避免两类报告证据不一致。
             safe_note = _html.escape(user_note)
-            truncated = safe_note if len(safe_note) <= 800 else safe_note[:800] + '\u2026'
-            runner_note_section = f"## 🏃 跑者自述（体感反馈）\n> {truncated}\n\n"
+            runner_note_section = f"## 🏃 跑者自述（体感反馈）\n> {safe_note}\n\n"
 
         # C1：技术段（5.0.2 F3：比赛异常驱动；5.0.2 验收修正：异常只来自 data['issues'] 的
         # 「技术指标异常」，普通 change 不作异常、不逐项解释；普通课型逻辑不变）
@@ -2619,7 +2662,10 @@ class LLMReportGenerator:
                 if act.get('efficiency') is not None:
                     fields.append(f"效率 {act['efficiency']:.2f}")
                 temp_txt = ''
-                if act.get('min_temperature') is not None and act.get('max_temperature') is not None:
+                _wt = act.get('weather_temp_c')
+                if _wt is not None and not pd.isna(_wt):
+                    temp_txt = f"，气温 {_wt:.0f}°C（气象站）"
+                elif act.get('min_temperature') is not None and act.get('max_temperature') is not None:
                     temp_txt = f"，气温 {act['min_temperature']:.0f}-{act['max_temperature']:.0f}°C"
                 elev_txt = f"，爬升 {act['elevation_gain']:.0f} m" if act.get('elevation_gain') is not None else ''
                 title_txt = f"《{act['title']}》" if act.get('title') else ''
@@ -2756,7 +2802,7 @@ class LLMReportGenerator:
             trend = lt.get('trend', {})
             if 'hr_slope_per_month' in trend:
                 metric_names = {'hr': '心率', 'pace': '配速', 'efficiency': '效率'}
-                scope_label = {'same_temp': '同温区', 'all_temp': '跨温区',
+                scope_label = {'same_temp': '温度匹配±5°C', 'all_temp': '跨温区',
                                'no_temp': '全部LSD同池'}.get(lt.get('baseline_scope'), '')
                 sens = lt.get('sensitivity') or {}
                 sens_txt = '、'.join(
@@ -2774,11 +2820,15 @@ class LLMReportGenerator:
                     parts.append(
                         f"{base}。{lt.get('evidence_reason') or '仅作表现描述'}；"
                         f"斜率符号只描述该参照池内的月均数值变化，不得解读为能力进步或退步。")
-                    pts = '；'.join(
-                        f"{p['month']}:{p['hr_median']:.0f}bpm/{self._format_pace(p['pace_median_sec'])}/{p['efficiency']:.1f}(n={p['count']})"
-                        for p in (lt.get('monthly_points') or []))
-                    if pts:
-                        parts.append(f"长期月度中位点（月:心率/配速/效率）：{pts}")
+                # 月度中位点附当月平均温度（2026-12-03）：审核趋势时可核对温度轨迹可比性
+                def _pt_temp(p):
+                    t = p.get('temp_mean')
+                    return f"/{t:.0f}°C" if t is not None else ""
+                pts = '；'.join(
+                    f"{p['month']}:{p['hr_median']:.0f}bpm/{self._format_pace(p['pace_median_sec'])}/{p['efficiency']:.1f}{_pt_temp(p)}(n={p['count']})"
+                    for p in (lt.get('monthly_points') or []))
+                if pts:
+                    parts.append(f"长期月度中位点（月:心率/配速/效率/月均温）：{pts}")
             elif lt.get('verdict') == '数据不足':
                 # 5.0.1 F4：长期无斜率时明确禁止趋势推断
                 parts.append(
@@ -2932,10 +2982,9 @@ class LLMReportGenerator:
     def _build_temp_impact_reference(self, raw_data: dict, pa_hr: dict) -> str:
         """构建气温影响参考上下文，供LLM分析时参考"""
         # 如果没有气温数据或Pa:Hr数据，返回空字符串
-        min_temp = raw_data.get('min_temperature')
-        max_temp = raw_data.get('max_temperature')
-        
-        if min_temp is None or max_temp is None or pd.isna(min_temp) or pd.isna(max_temp):
+        # 2026-12-17 起优先 Connect 气象站气温；手表温度冷天偏高 7~10°C 仅兜底
+        eff_temp = eff_temp_c(raw_data)
+        if eff_temp is None:
             # 如果有Pa:Hr数据但无气温数据，仍提供Pa:Hr信息
             if pa_hr:
                 pa_hr_pct = pa_hr.get('pa_hr_pct', 0)
@@ -2943,8 +2992,10 @@ class LLMReportGenerator:
                 return f"\n## 气温与热影响\n【Pa:Hr 有氧解耦分析】\n- 本次 Pa:Hr 有氧解耦值：{pa_hr_pct:+.1f}%（{verdict}）\n\n请在教练点评中适当提及气温对训练的影响（如果相关的话）。"
             return ""
         
-        # 计算中值气温
-        mid_temp = (min_temp + max_temp) / 2
+        # 计算中值气温（优先气象站实测）
+        mid_temp = eff_temp
+        has_station_temp = (raw_data.get('weather_temp_c') is not None
+                            and not pd.isna(raw_data.get('weather_temp_c')))
         
         # 计算基准值（从历史数据中查找）
         ref_power = raw_data.get('avg_power', 0)
@@ -2963,6 +3014,8 @@ class LLMReportGenerator:
             df['_category_norm'] = df['category'].apply(
                 lambda c: 'race' if c in ('full_marathon', 'half_marathon', 'race_event') else c
             )
+            # 2026-12-17：统一有效气温（气象站优先），手表温度兜底
+            df['_eff_temp'] = df.apply(lambda r: eff_temp_c(r), axis=1)
             category_norm = 'race' if category in ('full_marathon', 'half_marathon', 'race_event') else category
             
             # 计算功率区间边界
@@ -2974,8 +3027,8 @@ class LLMReportGenerator:
                 (df['_category_norm'] == category_norm) &
                 (df['avg_power'] >= power_lower) &
                 (df['avg_power'] <= power_upper) &
-                ((df['min_temperature'] + df['max_temperature']) / 2 >= 15) &
-                ((df['min_temperature'] + df['max_temperature']) / 2 <= 20) &
+                (df['_eff_temp'] >= 15) &
+                (df['_eff_temp'] <= 20) &
                 (df['avg_hr'].notna())
             ]
             if len(base_df) >= 3:  # 至少3个样本
@@ -2986,8 +3039,8 @@ class LLMReportGenerator:
                 (df['_category_norm'] == category_norm) &
                 (df['avg_power'] >= power_lower) &
                 (df['avg_power'] <= power_upper) &
-                ((df['min_temperature'] + df['max_temperature']) / 2 >= 25) &
-                ((df['min_temperature'] + df['max_temperature']) / 2 <= 30) &
+                (df['_eff_temp'] >= 25) &
+                (df['_eff_temp'] <= 30) &
                 (df['avg_hr'].notna())
             ]
             if len(hot_df) >= 3:  # 至少3个样本
@@ -3001,7 +3054,13 @@ class LLMReportGenerator:
         # 构建气温影响参考文本
         lines = ["\n## 气温与热影响"]
         lines.append("【热效率数据】")
-        lines.append(f"- 本次跑步气温：{min_temp:.1f}-{max_temp:.1f}°C（中值 {mid_temp:.1f}°C）")
+        if has_station_temp:
+            _hum = raw_data.get('weather_humidity')
+            _hum_txt = f"，湿度 {_hum}%" if _hum is not None and not pd.isna(_hum) else ""
+            lines.append(f"- 本次跑步气温：{mid_temp:.1f}°C（Garmin Connect 活动天气，最近气象站实测{_hum_txt}；"
+                         f"手表传感器读数受体温影响，冷天偏高，不作气温依据）")
+        else:
+            lines.append(f"- 本次跑步气温（手表传感器，仅供参考）：中值 {mid_temp:.1f}°C")
         
         if ref_hr:
             lines.append(f"- 基准温度（15-20°C）下，你在 {ref_power:.0f}W 功率输出时平均心率为 {ref_hr:.1f} bpm")

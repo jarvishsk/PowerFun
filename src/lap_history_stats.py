@@ -108,17 +108,27 @@ def compute_per_km_history_stats(recent_laps: Optional[list], max_km: Optional[i
         paces = per_km_paces.get(idx, [])
         hrs = per_km_hrs.get(idx, [])
         # IQR 启用规则沿用原图表：配速按该公里原始圈数、心率按有效样本数
+        # 2026-12-25 边界修正：若 IQR 后跌破 ≥10 区间门槛，回退未过滤样本计算，
+        # 避免 10~11 个样本因剔除 1-2 个离群值而凭空丢失 P20-P80 区间带
+        paces_for_band = paces
+        hrs_for_band = hrs
         if per_km_lap_counts.get(idx, 0) >= LAP_BAND_MIN_SAMPLES:
-            paces = _iqr_filter(paces)
+            f = _iqr_filter(paces)
+            paces = f
+            if len(f) >= LAP_BAND_MIN_SAMPLES:
+                paces_for_band = f
         if len(hrs) >= LAP_BAND_MIN_SAMPLES:
-            hrs = _iqr_filter(hrs)
+            f = _iqr_filter(hrs)
+            hrs = f
+            if len(f) >= LAP_BAND_MIN_SAMPLES:
+                hrs_for_band = f
         entry = {
             'median_pace': float(np.percentile(paces, 50)) if len(paces) >= median_min_samples else None,
             'median_hr': float(np.percentile(hrs, 50)) if len(hrs) >= median_min_samples else None,
-            'p20_pace': float(np.percentile(paces, 20)) if len(paces) >= LAP_BAND_MIN_SAMPLES else None,
-            'p80_pace': float(np.percentile(paces, 80)) if len(paces) >= LAP_BAND_MIN_SAMPLES else None,
-            'p20_hr': float(np.percentile(hrs, 20)) if len(hrs) >= LAP_BAND_MIN_SAMPLES else None,
-            'p80_hr': float(np.percentile(hrs, 80)) if len(hrs) >= LAP_BAND_MIN_SAMPLES else None,
+            'p20_pace': float(np.percentile(paces_for_band, 20)) if len(paces_for_band) >= LAP_BAND_MIN_SAMPLES else None,
+            'p80_pace': float(np.percentile(paces_for_band, 80)) if len(paces_for_band) >= LAP_BAND_MIN_SAMPLES else None,
+            'p20_hr': float(np.percentile(hrs_for_band, 20)) if len(hrs_for_band) >= LAP_BAND_MIN_SAMPLES else None,
+            'p80_hr': float(np.percentile(hrs_for_band, 80)) if len(hrs_for_band) >= LAP_BAND_MIN_SAMPLES else None,
             'pace_samples': len(paces),
             'hr_samples': len(hrs),
         }

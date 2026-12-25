@@ -31,20 +31,31 @@ def signed(val: float) -> str:
     return f"+{val:.0f}" if val > 0 else f"{val:.0f}"
 
 def markdown_to_html(md_text: str) -> str:
-    """将 LLM 输出的 Markdown 转为 HTML，支持标题、加粗、列表、分割线"""
+    """转换标题、加粗、列表、分割线及标准 pipe table，并保留 XSS 过滤。"""
     if not md_text:
         return ""
-    # XSS 过滤
+    # XSS 过滤（沿用既有边界；固定表格不走模型输入）。
     md_text = re.sub(r'<script[^>]*>.*?</script>', '', md_text, flags=re.DOTALL | re.IGNORECASE)
     md_text = re.sub(r'<iframe[^>]*>', '', md_text, flags=re.IGNORECASE)
     md_text = re.sub(r'\bon\w+\s*=', '', md_text, flags=re.IGNORECASE)
 
-    # 先处理标题和加粗
-    md_text = re.sub(r'^###\s+(.+)$', r'<h3>\1</h3>', md_text, flags=re.MULTILINE)
-    md_text = re.sub(r'^##\s+(.+)$', r'<h2>\1</h2>', md_text, flags=re.MULTILINE)
-    md_text = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', md_text)
-    # 处理分割线
-    md_text = re.sub(r'^---\s*$', '<hr>', md_text, flags=re.MULTILINE)
+    def inline(text):
+        # 冒号前缀（段落/列表项的标签，如「短期（近 60 天）：」）自动加粗，
+        # 由 .llm-report strong 样式与小标题同色同字重。
+        # 仅限行首到第一个中文冒号、前缀 ≤50 字符且不含句读，避免误伤普通句子（2026-12-03）。
+        # 行首（含编号）已显式 ** 加粗的整体跳过，防止编号回溯造成嵌套错误。
+        if not re.match(r'^(\d+\.\s+)?\*\*', text):
+            text = re.sub(r'^(\d+\.\s+)?([^：\n，。；！？*]{2,50})：',
+                          lambda m: (m.group(1) or '') + '**' + m.group(2) + '**：', text)
+        return re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', text)
+
+    def cells(line):
+        return [cell.strip() for cell in line.strip().strip('|').split('|')]
+
+    def is_separator(line):
+        parts = cells(line)
+        return bool(parts) and all(re.fullmatch(r':?-{3,}:?', part.replace(' ', ''))
+                                   for part in parts)
 
     lines = md_text.split('\n')
     result = []
@@ -56,31 +67,48 @@ def markdown_to_html(md_text: str) -> str:
             result.append('</ul>')
             in_list = False
 
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped == '<hr>':
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if not stripped:
             close_list()
-            if stripped == '<hr>':
-                result.append('<hr>')
+            i += 1
             continue
-
-        # 列表项: * xxx 或 - xxx
-        list_match = re.match(r'^[\*\-]\s+(.+)$', stripped)
-        if list_match:
-            if not in_list:
-                result.append('<ul>')
-                in_list = True
-            content = list_match.group(1)
-            # 处理列表项中的 **加粗**
-            content = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', content)
-            result.append(f'<li>{content}</li>')
-        else:
+        # 标准表格：表头 + 分隔行；单元格内加粗按普通行内语法处理。
+        if '|' in stripped and i + 1 < len(lines) and is_separator(lines[i + 1]):
             close_list()
-            # 非列表行：跳过 h2/h3 后的空行，其他按段落处理
-            if stripped.startswith('<h2>') or stripped.startswith('<h3>'):
-                result.append(stripped)
+            headers = cells(stripped)
+            result.append('<table><thead><tr>'
+                          + ''.join(f'<th>{inline(cell)}</th>' for cell in headers)
+                          + '</tr></thead><tbody>')
+            i += 2
+            while i < len(lines) and '|' in lines[i] and lines[i].strip():
+                values = cells(lines[i])
+                values += [''] * (len(headers) - len(values))
+                result.append('<tr>' + ''.join(f'<td>{inline(cell)}</td>'
+                                               for cell in values[:len(headers)]) + '</tr>')
+                i += 1
+            result.append('</tbody></table>')
+            continue
+        if stripped == '---':
+            close_list()
+            result.append('<hr>')
+        else:
+            heading = re.match(r'^(#{2,3})\s+(.+)$', stripped)
+            list_match = re.match(r'^[\*\-]\s+(.+)$', stripped)
+            if heading:
+                close_list()
+                level = len(heading.group(1))
+                result.append(f'<h{level}>{inline(heading.group(2))}</h{level}>')
+            elif list_match:
+                if not in_list:
+                    result.append('<ul>')
+                    in_list = True
+                result.append(f'<li>{inline(list_match.group(1))}</li>')
             else:
-                result.append(f'<p>{stripped}</p>')
+                close_list()
+                result.append(f'<p>{inline(stripped)}</p>')
+        i += 1
 
     close_list()
     return '\n'.join(result)
@@ -166,6 +194,7 @@ ANALYSIS_HTML_TEMPLATE = """
     <div class="header">
         <h1>🏃 深度分析报告</h1>
         <div class="meta">{{ date }} | {{ category_name }} | {{ distance_km }}km | {{ duration_min }}分钟</div>
+        {% if focus_link_html %}{{ focus_link_html|safe }}{% endif %}
     </div>
 
     <div class="section">
@@ -703,6 +732,9 @@ class AnalysisReportGenerator:
             'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M'),
             'version': load_version(),
             'model_name': model_name,
+            # 6.0：同活动重点专项报告互链（只扫描已存在的 run_focus_*.html）
+            'focus_link_html': self._focus_link_html(raw.get('activity_id'),
+                                                     raw.get('date', '')),
         }
         
         # 使用共享 Environment 编译模板
@@ -724,6 +756,21 @@ class AnalysisReportGenerator:
         logger.info(f"深度分析报告已生成: {html_path}")
         return str(html_path)
     
+    def _focus_link_html(self, activity_id, date_str: str) -> str:
+        """6.0 互链：同活动存在 run_focus_*.html 时返回链接 HTML，否则空串。
+        只读扫描既有文件，不触发任何 focus 计算或模型调用。"""
+        if not activity_id or str(activity_id) in ('', 'unknown', 'None'):
+            return ''
+        try:
+            d = str(date_str).replace('-', '')
+            p = self.output_dir / f"run_focus_{d}_{activity_id}.html"
+            if p.exists():
+                return (f'<div style="margin-top:12px;"><a href="{p.name}" '
+                        f'style="color:#ffe9a8;font-size:14px;">🎯 查看重点专项分析 →</a></div>')
+        except Exception:
+            pass
+        return ''
+
     @staticmethod
     def _pa_hr_scope_label(pa_hr: dict, pa_hr_context: dict) -> str:
         """Pa:Hr 段落说明：「整场」或「人工工作段第 X—Y 圈」"""

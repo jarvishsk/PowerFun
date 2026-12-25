@@ -68,18 +68,15 @@ def test_2026_09_24_hot_easy_run(df):
     assert row['category'] == 'easy_run'
     assert row['min_temperature'] >= 25
     # 该次能力性结论不回归（长期趋势同温区口径）
-    # 断言更新（旧值→新值→依据）：「稳定」→「趋势待确认」+ verdict_allowed=False
-    # ——验收阻断二修正：全量阈值内（stable 类）指标同样消费逐月剔除敏感性；
-    # 该次配速全量斜率 -0.86 秒/月在阈值内，但逐月剔除方向不稳（LOO -2.47~+4.05），
-    # 稳定结论依法降级为「趋势待确认」，理由须标明敏感指标。
+    # 断言更新（2026-12-17 Connect 气象站气温取代手表温度）：
+    # 手表 28-30°C → 气象站 27.2°C（手表晴天高估），同温区池 48 次、6 个月；
+    # 逐月剔除方向分类一致（配速 LOO -2.59~+3.5 判稳）→ verdict='稳定' 且允许。
     comp = data['comparison']
     assert comp['long_term']['window_days'] == 180
-    assert comp['long_term']['verdict'] == '趋势待确认'
-    assert comp['long_term']['verdict_allowed'] is False
+    assert comp['long_term']['verdict'] == '稳定'
+    assert comp['long_term']['verdict_allowed'] is True
     assert comp['long_term']['baseline_scope'] == 'same_temp'
-    assert comp['long_term']['loo_unstable_stable'] == ['pace']
-    assert '配速' in comp['long_term']['evidence_reason']
-    assert '逐月剔除' in comp['long_term']['evidence_reason']
+    assert comp['long_term']['loo_unstable_stable'] == []
     assert comp['short_term']['sample_size'] >= 10
     # 5.0 第一批 F3：负向漂移修复后，热天整场 -7.9% 漂移被正确报告
     # （旧 >+5% 探测器漏报所有负向漂移；该次历史结论本就是「热负荷现象」，现在能出确定性信号）
@@ -93,30 +90,36 @@ def test_2026_09_24_hot_easy_run(df):
 # 场景 3：2026-10-22 凉爽天轻松跑，180 天全量回归，不得「样本不足」
 # ------------------------------------------------------------------
 def test_2026_10_22_cool_easy_run(df):
-    """10-22 轻松跑：全量回归给出斜率；实际 baseline_scope=all_temp，
-    第二批 F2 后只作表现描述，不得输出能力「进步」（旧断言无条件「进步」作废）。
+    """10-22 轻松跑：全量回归给出斜率。
 
-    旧预期 → 新预期 → 依据：
-    verdict == '进步' → verdict == '能力证据不足' 且 verdict_allowed=False、
-    evidence_level='descriptive'；依据 PRD 11.3（all_temp 只作描述）。
+    断言更新（2026-12-17 Connect 气象站气温）：手表 22-28°C（中值 25，误标 mild）
+    → 气象站 18.9°C（正确归 cool）；±5°C 动态池收窄为真正的同温样本 16 次、5 个月，
+    逐月剔除方向一致（心率 LOO -1.93~-1.32）→ verdict='进步'（directional）。
+    旧手表温度把夏秋样本混进同温池造成假敏感，新口径下趋势一致，为预期改善。
     """
     row, data = _analyze(df, '2026-10-22')
     assert row['category'] == 'easy_run'
     lt = data['comparison']['long_term']
     assert lt['window_days'] == 180
-    assert lt['baseline_scope'] == 'all_temp'
+    assert lt['baseline_scope'] == 'same_temp'
+    assert lt['sample_size'] == 16
+    assert lt['months_available'] == 5
     # 全量回归给出斜率，而非样本不足
     trend = lt.get('trend', {})
     assert 'hr_slope_per_month' in trend
     assert 'pace_slope_per_month' in trend
-    # 第二批 F2：跨温区参照池不输出能力 verdict
-    assert lt['verdict'] == '能力证据不足'
-    assert lt['verdict_allowed'] is False
-    assert lt['evidence_level'] == 'descriptive'
-    assert '未排除温度影响' in lt['evidence_reason']
-    # 敏感性结构存在（描述级保留）
-    assert 'hr' in (lt.get('sensitivity') or {})
+    # 温度修正后逐月剔除方向一致 → 允许进步 verdict
+    assert lt['verdict'] == '进步'
+    assert lt['verdict_allowed'] is True
+    assert lt['evidence_level'] == 'directional'
+    assert '心率' in lt['evidence_reason']
+    # 敏感性结构：心率、配速方向均稳
+    sens = lt.get('sensitivity') or {}
+    assert sens['hr']['direction_stable'] is True
+    assert sens['pace']['direction_stable'] is True
+    # 月度点附当月平均温度（2026-12-03 新增）
     assert lt.get('monthly_points')
+    assert all('temp_mean' in p for p in lt['monthly_points'])
 
 
 # ------------------------------------------------------------------
@@ -191,13 +194,18 @@ def test_hr_zone_karvonen_config_unchanged():
 
 
 def test_prompt_version_unchanged_for_baseline_data_changes():
-    """仅基线数据变化不升 Prompt 结构版本，避免历史点评缓存全部失效。
-    当前为 14（旧值 13 → 新值 14：5.0.2 PRD 10.3 比赛参照/技术语义/比赛计划/点评指令变更要求 13→14）。"""
-    assert LLM_PROMPT_VERSION == 14
+    """仅基线数据变化不升 Prompt 结构版本；6.1 因完整自述输入升级为 15。
+    历史：13 → 14 为比赛证据协议；14 → 15 为标准深析取消自述截断。"""
+    assert LLM_PROMPT_VERSION == 15
 
 
 def test_2026_11_12_reference_pools_expand_beyond_small_same_temp(df):
-    """11-12 轻松跑（661585068）：未覆盖活动口径不变；656543045 退出轻松跑参照池后短期 14→13。"""
+    """11-12 轻松跑（661585068）：未覆盖活动口径不变；656543045 退出轻松跑参照池后短期 14→13。
+
+    断言更新（2026-12-17 Connect 气象站气温）：手表 20-24°C → 气象站 17.2°C，
+    同温区桶收窄，短期池 13→10 且 scope all_temp→same_temp；百分位 P73、
+    长期 all_temp/56 次、能力证据不足结论不变。
+    """
     row, data = _analyze(df, '2026-11-12')
     assert row['activity_id'] == 661585068
     # 普通课型无人工覆盖：分类与来源保持自动口径
@@ -210,14 +218,15 @@ def test_2026_11_12_reference_pools_expand_beyond_small_same_temp(df):
     assert abs(pa['pa_hr_pct'] - 0.92) < 0.01
 
     comparison = data['comparison']
-    assert comparison['sample_size'] == 15
-    assert comparison['baseline_scope'] == 'all_temp'
+    assert comparison['sample_size'] == 12
+    assert comparison['baseline_scope'] == 'same_temp'
 
     short = comparison['short_term']
     assert short['window_days'] == 60
-    assert short['baseline_scope'] == 'all_temp'
-    # 656543045（10-29，原误分轻松跑）退出轻松跑池：14 → 13，配速方向 持平 → 更快（PRD 9.4）
-    assert short['sample_size'] == 13
+    assert short['baseline_scope'] == 'same_temp'
+    # 656543045（10-29，原误分轻松跑）退出轻松跑池 + 气象站气温收窄同温桶：13 → 10，
+    # 配速方向保持「更快」（PRD 9.4）
+    assert short['sample_size'] == 10
     assert short['verdict_pace'] == '更快'
 
     percentile = comparison['percentile']

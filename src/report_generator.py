@@ -437,10 +437,14 @@ class ReportGenerator:
         """准备表格数据"""
         # 扫描深析报告文件
         available_links = set()
+        # 6.0：重点专项报告独立扫描（run_focus_*.html），不与标准深析字段混用
+        available_focus_links = set()
         if analysis_dir and os.path.isdir(analysis_dir):
             for fname in os.listdir(analysis_dir):
                 if (fname.startswith('run_analysis_') or fname.startswith('深度分析报告_')) and fname.endswith('.html'):
                     available_links.add(fname)
+                elif fname.startswith('run_focus_') and fname.endswith('.html'):
+                    available_focus_links.add(fname)
 
         records = []
         for idx, row in df.iterrows():
@@ -469,6 +473,11 @@ class ReportGenerator:
                     if expected_file in available_links:
                         record['deep_analysis_link'] = expected_file
                         break
+                # 6.0：同活动重点专项报告链接（独立字段，只读扫描既有文件）
+                if activity_id and str(activity_id) not in ('', 'unknown', 'None'):
+                    focus_file = f"run_focus_{date_str}_{activity_id}.html"
+                    if focus_file in available_focus_links:
+                        record['focus_analysis_link'] = focus_file
 
             records.append(record)
 
@@ -514,10 +523,12 @@ class ReportGenerator:
                 "请运行：pip install jinja2，然后重试。"
             )
 
+        runner_notes_link = ('Runner_Notes.html'
+                             if (Path(output_path).parent / 'Runner_Notes.html').exists() else None)
         html_content = self._render_jinja2(
             df, charts_json, stats, insights, table_data, charts,
             current_month_distance, total_dur_h, total_dur_m, pace_m, pace_s,
-            has_training_effect
+            has_training_effect, runner_notes_link
         )
 
         with open(output_path, 'w', encoding='utf-8') as f:
@@ -527,7 +538,7 @@ class ReportGenerator:
 
     def _render_jinja2(self, df, charts_json, stats, insights, table_data, charts,
                        current_month_distance, total_dur_h, total_dur_m, pace_m, pace_s,
-                       has_training_effect) -> str:
+                       has_training_effect, runner_notes_link=None) -> str:
         """使用Jinja2模板渲染"""
         template_str = self._get_html_template()
         env = Environment(
@@ -544,6 +555,7 @@ class ReportGenerator:
             total_dur_h=total_dur_h, total_dur_m=total_dur_m,
             pace_m=pace_m, pace_s=pace_s,
             has_training_effect=has_training_effect,
+            runner_notes_link=runner_notes_link,
             version=load_version(),
         )
 
@@ -650,6 +662,9 @@ class ReportGenerator:
             <div class="meta">
                 <div>📅 数据时间范围: {{ stats.get('date_range', {}).get('start', '--') }} 至 {{ stats.get('date_range', {}).get('end', '--') }}</div>
                 <div>📊 报告生成时间: {{ datetime.now().strftime('%Y-%m-%d %H:%M:%S') }}</div>
+                {% if runner_notes_link %}
+                <div><a href="{{ runner_notes_link }}" target="_blank" style="color:#fff;text-decoration:underline;">📝 查看全部跑者自述</a></div>
+                {% endif %}
             </div>
         </div>
 
@@ -790,6 +805,11 @@ class ReportGenerator:
                                    style="color:#667eea;text-decoration:none;">📊 查看</a>
                                 {% else %}
                                 -
+                                {% endif %}
+                                {% if record.get('focus_analysis_link') %}
+                                <a href="PowerFun_Reports/{{ record['focus_analysis_link'] }}"
+                                   target="_blank"
+                                   style="color:#b8860b;text-decoration:none;margin-left:6px;">🎯 专项</a>
                                 {% endif %}
                             </td>
                         </tr>

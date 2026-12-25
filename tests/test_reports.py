@@ -51,6 +51,8 @@ def _iso_env(base: Path):
     return {
         'POWERFUN_CACHE_DIR': str(iso_cache),
         'POWERFUN_LLM_RUNTIME_DIR': str(base / 'iso-runtime'),
+        'POWERFUN_RUNNER_NOTES_DIR': str(base / 'iso-notes'),
+        'POWERFUN_RUNNER_NOTES_INDEX': str(base / 'out' / 'Runner_Notes.html'),
     }
 
 
@@ -88,6 +90,9 @@ def test_main_report_ten_charts(generated):
     """综合报告生成 10 个非空图表"""
     html = (generated / 'PowerFun.html').read_text(encoding='utf-8')
     assert html.count('Plotly.newPlot(') == 10
+    assert 'href="Runner_Notes.html"' in html
+    notes = (generated / 'Runner_Notes.html').read_text(encoding='utf-8')
+    assert USER_NOTE in notes
 
 
 def test_deep_only_preserves_main_report(tmp_path):
@@ -222,6 +227,8 @@ def llm_cycle(tmp_path_factory):
     env = {
         'POWERFUN_CACHE_DIR': str(iso_cache),
         'POWERFUN_LLM_RUNTIME_DIR': str(iso_runtime),
+        'POWERFUN_RUNNER_NOTES_DIR': str(iso / 'notes'),
+        'POWERFUN_RUNNER_NOTES_INDEX': str(iso / 'out' / 'Runner_Notes.html'),
     }
     out = iso / 'out'
 
@@ -289,10 +296,7 @@ def test_reject_wrong_activity_response(tmp_path):
 
     iso_cache = tmp_path / 'iso-cache'
     iso_cache.mkdir()
-    env = {
-        'POWERFUN_CACHE_DIR': str(iso_cache),
-        'POWERFUN_LLM_RUNTIME_DIR': str(tmp_path / 'iso-runtime'),
-    }
+    env = _iso_env(tmp_path)
     proc = _run(['--load-parquet', '--deep-analyze', HISTORIC_DATE,
                  '--user-note', USER_NOTE,
                  '--llm-response', str(resp), '--output', str(tmp_path / 'out')],
@@ -312,10 +316,7 @@ def test_reject_response_without_context(tmp_path):
 
     iso_cache = tmp_path / 'iso-cache'
     iso_cache.mkdir()
-    env = {
-        'POWERFUN_CACHE_DIR': str(iso_cache),
-        'POWERFUN_LLM_RUNTIME_DIR': str(tmp_path / 'iso-runtime'),
-    }
+    env = _iso_env(tmp_path)
     proc = _run(['--load-parquet', '--deep-analyze', HISTORIC_DATE,
                  '--user-note', USER_NOTE,
                  '--llm-response', str(resp), '--output', str(tmp_path / 'out')],

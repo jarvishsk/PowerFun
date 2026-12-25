@@ -76,3 +76,149 @@ distance_km = 20
 anchor_sec = 6140
 upper_sec = 6210
 action = "守住即达标"
+
+# 2026-11-20 追加：嘉兴半程马拉松（2026-11-22）配速方案（v2：前程提速至 5:35/5:25）
+# 来源：docs/training/2026-jiaxing-half-marathon.md；基于横店 1:47:54 与慢热习惯，目标 1:47
+# 前程按跑者确认 5:35/5:25 压制，若赛前调整须同步更新本配置与训练文档
+[races."2026-11-22"]
+name = "嘉兴半程马拉松"
+category = "half_marathon"
+target = "1:47"
+strategy = "前5km慢热压制（5:35→5:25），5-15km锁4:55，15km检查后渐进，末段全力"
+weather_rule = "气温>18°C或湿度>75%时整体降3-5秒/km，目标放宽至1:48-1:49"
+heat_threshold_c = 18.0
+heat_pace_penalty_min_sec = 3
+heat_pace_penalty_max_sec = 5
+heat_adjusted_target = "1:48-1:49"
+
+[[races."2026-11-22".segments]]
+start_km = 1
+end_km = 3
+pace_min_sec = 335
+pace_max_sec = 335
+note = "慢热段，5:35封顶，能完整说话为准"
+
+[[races."2026-11-22".segments]]
+start_km = 4
+end_km = 5
+pace_min_sec = 325
+pace_max_sec = 325
+note = "过渡段，逐步进入巡航"
+
+[[races."2026-11-22".segments]]
+start_km = 6
+end_km = 15
+pace_min_sec = 295
+pace_max_sec = 295
+note = "锁配速4:55，pace alert区间4:53-4:57，按计划补水"
+
+[[races."2026-11-22".segments]]
+start_km = 16
+end_km = 18
+pace_min_sec = 293
+pace_max_sec = 293
+note = "开始动用储备，体感不能崩"
+
+[[races."2026-11-22".segments]]
+start_km = 19
+end_km = 21
+pace_min_sec = 290
+pace_max_sec = 292
+note = "全力段，配速随剩余体力浮动，不设下限"
+
+[[races."2026-11-22".checkpoints]]
+distance_km = 5
+anchor_sec = 1655
+upper_sec = 1690
+action = "只慢不快，不追"
+
+[[races."2026-11-22".checkpoints]]
+distance_km = 10
+anchor_sec = 3130
+upper_sec = 3170
+action = "维持当前配速即可"
+
+[[races."2026-11-22".checkpoints]]
+distance_km = 15
+anchor_sec = 4605
+upper_sec = 4650
+action = "降档：目标改 1:48-1:49 完赛"
+
+[[races."2026-11-22".checkpoints]]
+distance_km = 20
+anchor_sec = 6066
+upper_sec = 6110
+action = "守住即达标"
+
+# 2026-11-26 追加：千岛湖半程马拉松（2026-11-29）双预案之 A 案（冲 1:45）
+# 来源：docs/training/2026-qiandao-lake-half-marathon.md；距嘉兴极限比赛仅 7 天，前程纪律优先
+# 双预案：若 5/10km 检查状态不佳，执行 B 案轻松完赛（见训练文档），本配置仅承载 A 案供赛后对照
+[races."2026-11-29"]
+name = "千岛湖半程马拉松"
+category = "half_marathon"
+target = "1:45"
+strategy = "双预案：状态好冲1:45（前程守纪律，5/10km检查），状态一般转轻松完赛"
+weather_rule = "气温>18°C或湿度>75%时整体降3-5秒/km，目标放宽至1:46-1:47"
+heat_threshold_c = 18.0
+heat_pace_penalty_min_sec = 3
+heat_pace_penalty_max_sec = 5
+heat_adjusted_target = "1:46-1:47"
+
+[[races."2026-11-29".segments]]
+start_km = 1
+end_km = 3
+pace_min_sec = 315
+pace_max_sec = 315
+note = "慢热段，5:15封顶，比嘉兴起跑再慢10秒以上"
+
+[[races."2026-11-29".segments]]
+start_km = 4
+end_km = 5
+pace_min_sec = 305
+pace_max_sec = 305
+note = "过渡段，逐步进入巡航"
+
+[[races."2026-11-29".segments]]
+start_km = 6
+end_km = 15
+pace_min_sec = 295
+pace_max_sec = 295
+note = "锁配速4:55，pace alert区间4:53-4:57，按计划补水"
+
+[[races."2026-11-29".segments]]
+start_km = 16
+end_km = 18
+pace_min_sec = 292
+pace_max_sec = 292
+note = "15km检查后渐进提速，体感不能崩"
+
+[[races."2026-11-29".segments]]
+start_km = 19
+end_km = 21
+pace_min_sec = 287
+pace_max_sec = 290
+note = "末段4:47-4:50，有余量再冲"
+
+[[races."2026-11-29".checkpoints]]
+distance_km = 5
+anchor_sec = 1555
+upper_sec = 1600
+action = "检查状态：心率异常高或体感闷则转轻松完赛"
+
+[[races."2026-11-29".checkpoints]]
+distance_km = 10
+anchor_sec = 3030
+upper_sec = 3070
+action = "二次确认：状态一般即降档轻松完赛"
+
+[[races."2026-11-29".checkpoints]]
+distance_km = 15
+anchor_sec = 4505
+upper_sec = 4560
+action = "状态好则按计划提速，疲劳则守住4:55"
+
+[[races."2026-11-29".checkpoints]]
+distance_km = 20
+anchor_sec = 5957
+upper_sec = 6000
+action = "守住即破1:45"

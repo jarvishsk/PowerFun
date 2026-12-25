@@ -29,6 +29,37 @@ VERIFIED_INCREMENTS = [
     # 登记依据：5.0 发布批次（2026-11-13）正式写入 11-15 横店半马 662381792，
     # 逐字段验收通过（主表 1 行、分圈 22 行、深析 HTML 与 LLM 缓存各 +1）。
     {'activity_id': 662381792, 'date': '2026-11-15', 'lap_rows': 22},
+    # 登记依据：6.0 改造前基线核对（2026-11-19），11-17 活动 663271931 已正式入库
+    # （主表 1 行、分圈 17 行、深析 HTML 与 LLM 缓存各 +1），按本文件登记协议补登。
+    {'activity_id': 663271931, 'date': '2026-11-17', 'lap_rows': 17},
+    # 2026-11-19 节奏课：主表 1 行、分圈 15 行、深析 HTML 与 LLM 缓存各 +1。
+    {'activity_id': 663963971, 'date': '2026-11-19', 'lap_rows': 15},
+    # 2026-11-22 嘉兴半马：正式入库并逐项核实，主表 1 行、分圈 22 行，
+    # 深析 HTML 与 LLM 缓存各 +1；按既有登记协议补登，不改动固定迁移基线。
+    {'activity_id': 664777236, 'date': '2026-11-22', 'lap_rows': 22},
+    # 2026-11-25 嘉马后恢复跑 / 11-27 放松跑 / 11-29 千岛湖半马 / 12-02 恢复跑：
+    # 各次正式 fetch-new 验收通过（主表各 1 行、分圈行数如下、深析 HTML 与 LLM 缓存各 +1），补登。
+    {'activity_id': 666040859, 'date': '2026-11-25', 'lap_rows': 17},
+    {'activity_id': 666733344, 'date': '2026-11-27', 'lap_rows': 15},
+    {'activity_id': 667223830, 'date': '2026-11-29', 'lap_rows': 22},
+    {'activity_id': 668560002, 'date': '2026-12-02', 'lap_rows': 17},
+    # 2026-12-05 / 12-06 / 12-10 三次轻松跑：各次正式 fetch-new 验收通过
+    # （主表各 1 行、深析 HTML 与 LLM 缓存各 +1），补登。
+    {'activity_id': 669612776, 'date': '2026-12-05', 'lap_rows': 17},
+    {'activity_id': 669968310, 'date': '2026-12-06', 'lap_rows': 16},
+    {'activity_id': 671179606, 'date': '2026-12-10', 'lap_rows': 17},
+    # 2026-12-12 越山向海苏州站接力三棒（仅最后一棒出深析，按跑者要求）：
+    # 三棒正式入库并核对（主表各 1 行、分圈行数如下）。
+    {'activity_id': 671508092, 'date': '2026-12-12', 'lap_rows': 10, 'deep': False},
+    {'activity_id': 671546918, 'date': '2026-12-12', 'lap_rows': 12, 'deep': False},
+    {'activity_id': 671656799, 'date': '2026-12-12', 'lap_rows': 10},
+    # 2026-12-15 室内跑步机（无温度数据，属正常）/ 2026-12-17 冷天户外慢跑：
+    # 正式入库并核对（主表各 1 行、分圈行数如下）。12-15 未出深析（跑步机routine课）。
+    {'activity_id': 672666781, 'date': '2026-12-15', 'lap_rows': 16, 'deep': False},
+    {'activity_id': 673147668, 'date': '2026-12-17', 'lap_rows': 18},
+    {'activity_id': 674003424, 'date': '2026-12-20', 'lap_rows': 17},
+    {'activity_id': 674685183, 'date': '2026-12-22', 'lap_rows': 18},
+    {'activity_id': 675567687, 'date': '2026-12-25', 'lap_rows': 18},
 ]
 
 
@@ -44,11 +75,16 @@ def test_activities_cache_count(activities_cache):
 
 
 def test_main_table_shape(df):
-    """主表行数/唯一 id == 基线 + 已验证增量；列数不变"""
+    """主表行数/唯一 id == 基线 + 已验证增量；列数不变
+
+    列数口径：62（5.0 基线）+ 7（2026-12-17 Connect 活动天气列：
+    weather_temp_c / weather_apparent_temp_c / weather_humidity /
+    weather_wind_speed / weather_desc / weather_station / weather_issue_time）
+    """
     inc = _increments_present(df['activity_id'].astype(str))
     assert len(df) == MIGRATION_BASELINE['main_rows'] + len(inc)
     assert df['activity_id'].nunique() == MIGRATION_BASELINE['main_rows'] + len(inc)
-    assert len(df.columns) == 62
+    assert len(df.columns) == 69
 
 
 def test_lap_data_integrity(lap_df, df):
@@ -78,14 +114,15 @@ def test_historical_assets_count(df):
     """历史深析 HTML / LLM 缓存 == 基线 + 已验证增量；外部 PRD 数固定"""
     deep_html = list(DEEP_DIR.glob('run_analysis_*.html'))
     inc = _increments_present(df['activity_id'].astype(str))
-    assert len(deep_html) == MIGRATION_BASELINE['deep_html'] + len(inc)
-    # 每个已验证增量都应有对应的深析 HTML
-    for i in inc:
+    deep_inc = [i for i in inc if i.get('deep', True)]
+    assert len(deep_html) == MIGRATION_BASELINE['deep_html'] + len(deep_inc)
+    # 每个已验证增量都应有对应的深析 HTML（deep=False 的除外，如接力赛仅出最后一棒）
+    for i in deep_inc:
         assert list(DEEP_DIR.glob(f"run_analysis_*_{i['activity_id']}.html")), \
             f"缺增量深析: {i['activity_id']}"
     llm_caches = list(CACHE_LLM_DIR.glob('llm_*.md'))
-    assert len(llm_caches) == MIGRATION_BASELINE['llm_cache'] + len(inc)
-    for i in inc:
+    assert len(llm_caches) == MIGRATION_BASELINE['llm_cache'] + len(deep_inc)
+    for i in deep_inc:
         assert (CACHE_LLM_DIR / f"llm_{i['activity_id']}.md").exists(), \
             f"缺增量 LLM 缓存: {i['activity_id']}"
     assert len(list((PROJECT_ROOT / 'docs' / 'prd' / 'external').glob('*.md'))) == 16

@@ -201,16 +201,54 @@ def _long_df(monthly, category='easy_run', temp=MILD, per_month=2):
 
 
 def test_long_monthly_guard_normal_category():
-    """普通课型每月 1 次不计入回归；months_available=进入回归的月份数"""
+    """非豁免普通课型（如有氧跑）每月 1 次不计入回归；months_available=进入回归的月份数
+
+    2026-12-03 起轻松跑豁免为每月≥1（与 LSD 一致），本用例改用 aerobic_run 验证 ≥2 护栏保留。
+    """
     # 4 个月：每月 1 次 + 两个月份各 +1 extra → 只有两个月达到 ≥2/月
     df = _long_df([(0, 150, 300, 0), (1, 150, 300, 1), (2, 150, 300, 1), (3, 150, 300, 0)],
-                  per_month=1)
+                  per_month=1, category='aerobic_run')
     az, t = _analyzer(df)
-    lt = az._calc_long_term(t, 'easy_run', 'mild', az.df_all)
+    lt = az._calc_long_term(t, 'aerobic_run', 'mild', az.df_all)
     assert lt['months_with_data'] == 4    # 四个月都有数据
     assert lt['months_available'] == 0    # 无月份进入回归（<3 有效月份）
     assert lt['verdict'] == '数据不足'
     assert lt['evidence_level'] == 'insufficient'
+
+
+def test_long_monthly_guard_easy_run_single_sample_months_counted():
+    """2026-12-03：轻松跑每月≥1即计入回归（与 LSD 一致），单样本月由 LOMO 兜底"""
+    # 7-10 月各 3 次 + 11 月 1 次（目标日前的样本）= 13 次、5 个有效月（含单样本月）
+    df = _long_df([(0, 150, 300, 2), (1, 150, 300, 2), (2, 150, 300, 2),
+                   (3, 150, 300, 2), (4, 150, 300, 0)], per_month=1)
+    az, t = _analyzer(df)
+    lt = az._calc_long_term(t, 'easy_run', 'mild', az.df_all)
+    assert lt['baseline_scope'] == 'same_temp'
+    assert lt['months_available'] == 5    # 单样本月（11 月 n=1）也进入回归
+    assert lt['verdict'] != '数据不足'
+    assert any(p['count'] == 1 for p in lt['monthly_points'])
+
+
+def test_long_dynamic_temp_window_cross_bucket_included():
+    """±5°C 动态区间：跨固定温区边界但温差≤5 的样本纳入（旧固定温区逻辑会排除）"""
+    # 历史中值 26°C（hot 桶），目标中值 24°C（mild 桶）：差 2°C，旧逻辑跨桶排除
+    df = _long_df([(0, 150, 300, 1), (1, 150, 300, 1), (2, 150, 300, 1), (3, 150, 300, 1)],
+                  temp=(25.0, 27.0))
+    az, t = _analyzer(df, target=_target(temp=(23.0, 25.0)))
+    lt = az._calc_long_term(t, 'easy_run', 'mild', az.df_all)
+    assert lt['baseline_scope'] == 'same_temp'
+    assert lt['sample_size'] == 12
+
+
+def test_long_dynamic_temp_window_same_bucket_far_excluded():
+    """±5°C 动态区间：同固定桶但温差>5 的样本排除（旧固定温区逻辑会纳入）"""
+    # 历史中值 16°C 与目标中值 24°C 同属 mild 桶，差 8°C → 不进入温度匹配池
+    df = _long_df([(0, 155, 310, 1), (1, 153, 307, 1), (2, 151, 304, 1), (3, 148, 300, 1)],
+                  temp=(15.0, 17.0))
+    az, t = _analyzer(df)  # 目标默认中值 24°C，±5 → [19,29]，16°C 排除
+    lt = az._calc_long_term(t, 'easy_run', 'mild', az.df_all)
+    assert lt['baseline_scope'] == 'all_temp'
+    assert lt['verdict'] == '能力证据不足'
 
 
 def test_long_months_available_counts_regression_months():
@@ -226,9 +264,13 @@ def test_long_months_available_counts_regression_months():
 
 
 def test_long_all_temp_descriptive_no_ability_verdict():
-    """all_temp：斜率与月度点保留，但不得输出能力 verdict（第二批 F2）"""
+    """all_temp：斜率与月度点保留，但不得输出能力 verdict（第二批 F2）
+
+    2026-12-03 动态 ±5°C 区间后，目标须与历史温差>5 才落 all_temp：
+    目标中值 4°C（±5 → [-1,9]），历史 MILD 中值 24°C 全部排除。
+    """
     df = _long_df([(0, 155, 310, 1), (1, 153, 307, 1), (2, 151, 304, 1), (3, 148, 300, 1)])
-    az, t = _analyzer(df)  # 目标 cool 桶 → 同桶 0 → all_temp
+    az, t = _analyzer(df, target=_target(temp=(2.0, 6.0)))
     lt = az._calc_long_term(t, 'easy_run', 'cool', az.df_all)
     assert lt['baseline_scope'] == 'all_temp'
     assert 'hr_slope_per_month' in lt['trend']
@@ -314,7 +356,7 @@ def test_long_selection_order_unchanged():
 
 def test_prompt_long_all_temp_no_ability_verdict():
     df = _long_df([(0, 155, 310, 1), (1, 153, 307, 1), (2, 151, 304, 1), (3, 148, 300, 1)])
-    az, t = _analyzer(df)
+    az, t = _analyzer(df, target=_target(temp=(2.0, 6.0)))  # 与历史温差>5 → all_temp
     lt = az._calc_long_term(t, 'easy_run', 'cool', az.df_all)
     text = _prompt_for({'long_term': lt})
     assert '不得解读为能力进步或退步' in text
@@ -370,14 +412,29 @@ def test_yoy_same_month_3_activities_median_but_no_slope():
 
 
 def test_yoy_3_months_1_per_month_normal_category_no_slope():
-    """普通课型 3 个月但每月仅 1 次：无月斜率"""
+    """非豁免普通课型 3 个月但每月仅 1 次：无月斜率
+
+    2026-12-03 起轻松跑豁免为每月≥1，本用例改用 aerobic_run 验证 ≥2 护栏保留。
+    """
+    rows = [_row(1, '2025-09-05', hr=145, pace=360, category='aerobic_run'),
+            _row(2, '2025-10-05', hr=143, pace=356, category='aerobic_run'),
+            _row(3, '2025-11-05', hr=141, pace=352, category='aerobic_run')]
+    az = _yoy_analyzer(_yoy_df(rows))
+    yoy = az._calc_yoy(_target(category='aerobic_run'), 'aerobic_run', az.df_all)
+    assert yoy['hr_median'] is not None
+    assert 'hr_slope_per_month' not in yoy
+
+
+def test_yoy_3_months_1_per_month_easy_run_has_slope():
+    """2026-12-03：轻松跑每月≥1即计入同比回归，3 个单样本月给出月斜率"""
     rows = [_row(1, '2025-09-05', hr=145, pace=360),
             _row(2, '2025-10-05', hr=143, pace=356),
             _row(3, '2025-11-05', hr=141, pace=352)]
     az = _yoy_analyzer(_yoy_df(rows))
     yoy = az._calc_yoy(_target(), 'easy_run', az.df_all)
     assert yoy['hr_median'] is not None
-    assert 'hr_slope_per_month' not in yoy
+    assert yoy.get('hr_slope_per_month') == pytest.approx(-2.0, abs=0.1)
+    assert yoy['months_available'] == 3
 
 
 def test_yoy_3_valid_months_with_slope():
@@ -511,7 +568,7 @@ def test_html_short_n3_shows_values_with_limited_badge(tmp_path):
 
 def test_html_long_all_temp_shows_descriptive_verdict(tmp_path):
     df = _long_df([(0, 155, 310, 1), (1, 153, 307, 1), (2, 151, 304, 1), (3, 148, 300, 1)])
-    az, t = _analyzer(df)
+    az, t = _analyzer(df, target=_target(temp=(2.0, 6.0)))  # 与历史温差>5 → all_temp
     lt = az._calc_long_term(t, 'easy_run', 'cool', az.df_all)
     html = _render_html(tmp_path, {'sample_size': 12, 'long_term': lt})
     assert '能力证据不足' in html
@@ -662,11 +719,16 @@ def test_long_efficiency_negative_slope_reason_text():
 # 回归保护：11-12 重点场景口径（PRD 11.1）
 # ------------------------------------------------------------------
 def test_regression_protection_11_12_fields(df):
-    """11-12 轻松跑：短期 13 允许方向、百分位 P73、Pa:Hr +0.92% 不受本批影响"""
+    """11-12 轻松跑：短期 10 允许方向、百分位 P73、Pa:Hr +0.92% 不受本批影响。
+
+    断言更新（2026-12-17 Connect 气象站气温）：手表 20-24°C → 气象站 17.2°C，
+    同温桶收窄，短期池 13→10（scope 转 same_temp）；百分位 P73/30 次、
+    长期 all_temp/56 次、能力证据不足、同比无斜率均不变。
+    """
     from tests.test_deterministic_scenarios import _analyze
     row, data = _analyze(df, '2026-11-12')
     comp = data['comparison']
-    assert comp['short_term']['sample_size'] == 13
+    assert comp['short_term']['sample_size'] == 10
     assert comp['short_term']['verdict_allowed'] is True
     assert comp['percentile']['value'] == 73
     assert comp['percentile']['sample_size'] == 30

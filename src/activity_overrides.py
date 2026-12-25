@@ -10,6 +10,7 @@
 
 import logging
 import tomllib
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -85,11 +86,60 @@ def load_activity_overrides(path: Path = None) -> dict:
             if laps[0] > laps[1]:
                 raise ActivityOverrideError(
                     f"活动 {activity_id} 的 pa_hr_laps 起点大于终点: {laps!r}: {path}")
-        overrides[str(activity_id)] = {
+        ov_entry = {
             'category': category,
             'pa_hr_laps': list(laps) if laps is not None else None,
         }
+        # 6.0 F4：人工工作/恢复段（可选，仅明确配置时使用，绝不自动猜组）；
+        # 未配置时保持旧返回结构（不新增键）
+        for kind in ('work_segments', 'recovery_segments'):
+            parsed = _parse_segments(entry.get(kind), activity_id, kind, path)
+            if parsed:
+                ov_entry[kind] = parsed
+        overrides[str(activity_id)] = ov_entry
     return overrides
+
+
+def _parse_segments(value, activity_id: str, kind: str, path: Path):
+    """校验可选的人工工作/恢复段配置。
+
+    形式（TOML array of tables）：
+        [[activities."ID".work_segments]]
+        label = "1km 快段 #1"        # 可选
+        start_local = "2026-10-29 20:36:09"
+        end_local = "2026-10-29 20:40:52"
+
+    时间戳为本地时间（Asia/Shanghai 固定 +08:00，无 DST），
+    必须可解析且 start_local < end_local；非法时报 ActivityOverrideError。
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ActivityOverrideError(
+            f"活动 {activity_id} 的 {kind} 必须是表数组: {path}")
+    out = []
+    for i, seg in enumerate(value):
+        if not isinstance(seg, dict):
+            raise ActivityOverrideError(
+                f"活动 {activity_id} 的 {kind}[{i}] 必须是表: {path}")
+        st, en = seg.get('start_local'), seg.get('end_local')
+        fmt = '%Y-%m-%d %H:%M:%S'
+        try:
+            st_dt = datetime.strptime(str(st), fmt)
+            en_dt = datetime.strptime(str(en), fmt)
+        except (ValueError, TypeError):
+            raise ActivityOverrideError(
+                f"活动 {activity_id} 的 {kind}[{i}] 时间戳必须是 'YYYY-MM-DD HH:MM:SS': "
+                f"{st!r}/{en!r}: {path}")
+        if st_dt >= en_dt:
+            raise ActivityOverrideError(
+                f"活动 {activity_id} 的 {kind}[{i}] 起点必须早于终点: {st!r} >= {en!r}: {path}")
+        label = seg.get('label', '')
+        if not isinstance(label, str):
+            raise ActivityOverrideError(
+                f"活动 {activity_id} 的 {kind}[{i}] label 必须是字符串: {path}")
+        out.append({'label': label, 'start_local': str(st), 'end_local': str(en)})
+    return out
 
 
 def apply_activity_overrides(df: pd.DataFrame, overrides: dict = None,

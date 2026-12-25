@@ -22,8 +22,8 @@ FIT_FIXTURE = Path(__file__).parent / 'fixtures' / '659451010.fit'
 DATA_FILES = ("running_data.parquet", "running_data_cleaned.csv",
               "activities_cache.json", "lap_data.parquet", "last_fetch.json")
 
-LATEST_ID = 662381792  # 当前缓存中最新的活动（2026-11-15；旧值 661585068/2026-11-12，
-# 更新依据：发布批次登记 11-15 横店半马后，661585068 不再是缓存最新活动）
+LATEST_ID = 663963971  # 当前缓存中最新的活动（2026-11-19；旧值 663271931/2026-11-17）
+# 更新依据：11-19 活动 663963971 正式入库后成为缓存最新活动
 
 
 class FakeClient:
@@ -41,7 +41,7 @@ class FakeClient:
 
 
 def _fake_laps_factory(calls: list):
-    def _fake_laps(client, activity_id):
+    def _fake_laps(client, activity_id, archive_dir=None):
         calls.append(activity_id)
         return [{
             'activity_id': activity_id, 'lap_index': 1, 'distance_m': 1000.0,
@@ -131,7 +131,10 @@ def test_new_activity_appends_to_parquet_and_csv(sandbox, monkeypatch):
     assert '661000001' in set(df['activity_id'].astype(str))
     csv = _read_csv(sandbox)
     assert len(csv) == len(df)
-    assert csv['date_str'].max() == new_local.strftime('%Y-%m-%d'), "CSV 最后日期未同步"
+    new_date = new_local.strftime('%Y-%m-%d')
+    assert new_date in set(csv['date_str']), "合成新记录日期未进入 CSV"
+    previous_max = pd.to_datetime(sandbox.parquet_before['date_str']).max().strftime('%Y-%m-%d')
+    assert csv['date_str'].max() == max(previous_max, new_date), "CSV 最后日期未同步"
     assert sandbox.lap_calls == [661000001]
     _assert_parquet_csv_consistent(sandbox)
 
@@ -225,3 +228,85 @@ def test_fit_laps_match_historical_cache():
                 'avg_power', 'cadence', 'elevation_gain_m', 'pace_sec_per_km']:
         diff = (merged[f'{col}_hist'].astype(float) - merged[f'{col}_fit'].astype(float)).abs().max()
         assert diff == 0, f"{col} 与历史缓存差异 {diff}"
+
+
+# ------------------------------------------------------------------
+# 6.0 验收修复（独立验收问题 1）：fetch_new --stage 的 FIT 归档隔离
+# 不 mock _fetch_laps_from_fit / archive_fit，走真实归档链路；
+# 断言归档落在 stage/fit、正式路径（含 POWERFUN_FIT_DIR 指向的目录）零写入。
+# ------------------------------------------------------------------
+def _zip_of(fit_bytes: bytes) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as zf:
+        zf.writestr('659451010_ACTIVITY.fit', fit_bytes)
+    return buf.getvalue()
+
+
+class _DownloadClient(FakeClient):
+    """在 FakeClient 基础上提供 download_activity（真实 FIT ZIP 字节）"""
+
+    def __init__(self, activities):
+        super().__init__(activities)
+        self.downloaded: list = []
+
+    def download_activity(self, activity_id):
+        self.downloaded.append(activity_id)
+        return _zip_of(FIT_FIXTURE.read_bytes())
+
+
+@pytest.fixture()
+def sandbox_real_archive(tmp_path, monkeypatch):
+    """与 sandbox 相同的数据隔离，但绝不 mock 分圈/归档链路"""
+    data_dir = tmp_path / 'data'
+    data_dir.mkdir()
+    for name in DATA_FILES:
+        src = PROJECT_ROOT / 'data' / name
+        if src.exists():
+            (data_dir / name).write_bytes(src.read_bytes())
+    monkeypatch.setitem(pa.DEFAULT_CONFIG, 'data_dir', str(data_dir))
+    monkeypatch.setitem(pa.DEFAULT_CONFIG, 'state_file', str(data_dir / 'last_fetch.json'))
+    monkeypatch.setattr(pa.time, 'sleep', lambda s: None)
+    monkeypatch.setattr(pa, '_backup_data_files', lambda: None)
+    # 仿真"正式归档目录"：若实现错误地回落到全局 env，文件会写进这里
+    fake_official_fit = tmp_path / 'official_fit'
+    fake_official_fit.mkdir()
+    monkeypatch.setenv('POWERFUN_FIT_DIR', str(fake_official_fit))
+    cache = json.loads((data_dir / 'activities_cache.json').read_text(encoding='utf-8'))
+    yield SimpleNamespace(data_dir=data_dir, cache=cache,
+                          fake_official_fit=fake_official_fit)
+
+
+def test_stage_fetch_archives_fit_inside_stage_only(sandbox_real_archive, monkeypatch):
+    """stage 模式：FIT 归档必须落在 stage/fit，正式路径（默认 data/fit 与
+    POWERFUN_FIT_DIR 指向目录）零写入。"""
+    new_rec = copy.deepcopy(_latest_record(sandbox_real_archive))
+    new_rec['activityId'] = 661000002
+    new_local = pd.Timestamp(new_rec['startTimeLocal']) + pd.Timedelta(days=1)
+    new_rec['startTimeLocal'] = new_local.strftime('%Y-%m-%d %H:%M:%S')
+    new_rec['startTimeGMT'] = (pd.Timestamp(new_rec['startTimeGMT']) + pd.Timedelta(days=1)) \
+        .strftime('%Y-%m-%d %H:%M:%S.0')
+    new_rec['activityName'] = '杭州市 跑步'
+    client = _DownloadClient([new_rec])
+    monkeypatch.setattr(pa, '_build_client', lambda: (client, None))
+
+    stage = sandbox_real_archive.data_dir.parent / 'stage_out'
+    assert pa.fetch_new(stage_dir=str(stage)) is True
+    assert client.downloaded == [661000002], "应真实下载 FIT 字节"
+
+    # 归档落在 stage/fit（验收问题 1 的正面断言）
+    staged = list((stage / 'fit').glob('*')) if (stage / 'fit').exists() else []
+    staged_names = {p.name for p in staged}
+    assert f'{661000002}.fit' in staged_names, f"stage/fit 缺少归档: {staged_names}"
+    assert f'{661000002}.manifest.json' in staged_names
+    manifest = json.loads(
+        (stage / 'fit' / f'{661000002}.manifest.json').read_text(encoding='utf-8'))
+    # 小项①：manifest 记录 ZIP 内真实 member 名
+    assert manifest['zip_member'] == '659451010_ACTIVITY.fit'
+    assert manifest['sha256']
+
+    # 正式路径零写入：全局 env 指向的目录与默认 data/fit 都必须为空
+    from src.fit_archive import fit_dir
+    assert list(sandbox_real_archive.fake_official_fit.iterdir()) == [], \
+        "stage 模式污染了 POWERFUN_FIT_DIR 指向的正式归档目录"
+    default_fit = fit_dir()  # env 已被 monkeypatch 指向 fake_official_fit，此处即该目录
+    assert default_fit == sandbox_real_archive.fake_official_fit

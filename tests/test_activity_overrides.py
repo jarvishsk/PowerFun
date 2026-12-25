@@ -37,7 +37,41 @@ def test_load_three_initial_activities():
     assert overrides == {
         '659451010': {'category': 'tempo_run', 'pa_hr_laps': [4, 9]},
         '660460268': {'category': 'tempo_run', 'pa_hr_laps': [5, 11]},
-        '656543045': {'category': 'intensity_run', 'pa_hr_laps': None},
+        # 6.0 F4：656543045 增加人工工作/恢复段配置（真实边界见 config 注释）
+        '656543045': {
+            'category': 'intensity_run', 'pa_hr_laps': None,
+            'work_segments': [
+                {'label': '1km 快段 #1',
+                 'start_local': '2026-10-29 20:36:09', 'end_local': '2026-10-29 20:40:52'},
+                {'label': '1km 快段 #2',
+                 'start_local': '2026-10-29 20:42:41', 'end_local': '2026-10-29 20:47:24'},
+                {'label': '1km 快段 #3',
+                 'start_local': '2026-10-29 20:49:11', 'end_local': '2026-10-29 20:53:46'},
+                {'label': '1km 快段 #4',
+                 'start_local': '2026-10-29 20:55:37', 'end_local': '2026-10-29 21:00:13'},
+                {'label': '1km 快段 #5',
+                 'start_local': '2026-10-29 21:01:51', 'end_local': '2026-10-29 21:07:06'},
+            ],
+            'recovery_segments': [
+                {'label': '恢复 #1（停表）',
+                 'start_local': '2026-10-29 20:40:52', 'end_local': '2026-10-29 20:42:41'},
+                {'label': '恢复 #2（停表）',
+                 'start_local': '2026-10-29 20:47:24', 'end_local': '2026-10-29 20:49:11'},
+                {'label': '恢复 #3（停表）',
+                 'start_local': '2026-10-29 20:53:46', 'end_local': '2026-10-29 20:55:37'},
+                {'label': '恢复 #4（停表）',
+                 'start_local': '2026-10-29 21:00:13', 'end_local': '2026-10-29 21:01:51'},
+            ],
+        },
+        # 2026-11-19：跑者明确自述节奏课及 4—11km 工作段。
+        '663963971': {
+            'category': 'tempo_run', 'pa_hr_laps': [5, 11],
+            'work_segments': [{
+                'label': '7km 节奏工作段',
+                'start_local': '2026-11-19 19:46:05',
+                'end_local': '2026-11-19 20:19:59',
+            }],
+        },
     }
 
 

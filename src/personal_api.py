@@ -134,7 +134,7 @@ def garmin_check() -> bool:
 
         # 分圈验证：laps 端点已下线（404），改用原始 FIT 解析（只读，不写数据）
         try:
-            laps = _fetch_laps_from_fit(client, act_id)
+            laps = _fetch_laps_from_fit(client, act_id, archive=False)  # 只读验证，不归档
             logger.info(f"✅ FIT 分圈解析成功: id={act_id}，{len(laps)} 圈")
             # 基准活动回归锚点：此前已验证应为 16 圈
             if str(act_id) == "659451010" and len(laps) != 16:
@@ -242,9 +242,28 @@ def _parse_fit_laps(zip_bytes: bytes, activity_id) -> list[dict]:
     return laps
 
 
-def _fetch_laps_from_fit(client, activity_id) -> list[dict]:
-    """下载原始 FIT（ZIP）并解析分圈，字段口径与既有 lap_data 一致"""
+def _fetch_laps_from_fit(client, activity_id, archive: bool = True,
+                         archive_dir=None) -> list[dict]:
+    """下载原始 FIT（ZIP）并解析分圈，字段口径与既有 lap_data 一致。
+
+    archive=True（默认；fetch_new 增量更新使用）时把同一 ZIP 字节归档到 FIT 归档
+    目录（幂等）；归档失败只告警不阻断分圈解析。只读验证路径（garmin-check）
+    必须显式传 archive=False。
+
+    archive_dir：显式归档目录。fetch_new --stage 必须传 stage/"fit"，
+    确保 FIT 归档与正式归档隔离，不污染 data/fit/。
+    """
     zip_bytes = client.download_activity(activity_id)
+    if archive:
+        try:
+            from src.fit_archive import archive_fit
+            ar = archive_fit(activity_id, zip_bytes=zip_bytes,
+                             archive_dir=archive_dir)
+            if ar['status'] == 'updated':
+                logger.warning(
+                    f"FIT 归档内容变化 (id={activity_id})；旧 record/focus 缓存不可继续沿用")
+        except Exception as e:
+            logger.warning(f"FIT 归档失败 (id={activity_id}，不阻断分圈): {e}")
     return _parse_fit_laps(zip_bytes, activity_id)
 
 
@@ -370,12 +389,17 @@ def fetch_new(stage_dir: Optional[str] = None) -> bool:
         logger.info(f"待处理活动: 新增 {len(truly_new)}，已有更新 {len(changed_ids)}，合计 {len(to_process)}")
 
         # 7) 拉取待处理活动的分圈（laps 端点已下线，走原始 FIT 解析）
+        #    6.0 F1：同一 ZIP 字节在分圈解析时同步归档原始 FIT（幂等；归档失败非阻断）
         new_laps: list[dict] = []
         lap_fail_ids: list[str] = []
         for a in to_process:
             aid = _get_id(a)
             try:
-                laps = _fetch_laps_from_fit(client, aid)
+                # 6.0 验收修复：stage 模式下 FIT 归档必须落在 stage/fit，
+                # 不得回落到全局 env/默认 data/fit 污染正式归档
+                laps = _fetch_laps_from_fit(
+                    client, aid,
+                    archive_dir=(stage / "fit") if stage else None)
                 new_laps.extend(laps)
             except Exception as e:
                 logger.warning(f"分圈拉取失败 (id={aid}): {e}")
@@ -469,6 +493,14 @@ def fetch_new(stage_dir: Optional[str] = None) -> bool:
                 if not merged_df.empty:
                     merged_df = merged_df.drop_duplicates(subset=["activity_id"], keep="last")
                     merged_df = merged_df.sort_values("date")
+                    # Connect 活动天气增强（气温真值，失败不阻断主流程）
+                    if to_process_ids_str:
+                        try:
+                            from src.connect_weather import enrich_dataframe
+                            merged_df = enrich_dataframe(
+                                merged_df, activity_ids=to_process_ids_str)
+                        except Exception as e:
+                            logger.warning(f"Connect 天气增强失败（不阻断）: {e}")
                     merged_df.to_parquet(parquet_path, index=False)
                     logger.info(f"✅ 主表已更新: {parquet_path} ({len(merged_df)} 行)")
                     # CSV 必须从最终合并后的主表导出（12 列固定口径）

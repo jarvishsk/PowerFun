@@ -248,7 +248,7 @@ def test_cache_miss_on_analysis_fact_change(iso_dirs, mutate):
     report, model = main._resolve_llm_report(
         pd.DataFrame(), changed, 123, user_note='备注', on_miss='skip')
     assert report is None and model is None
-    assert LLM_PROMPT_VERSION == 14  # 5.0.2 PRD 10.3：13→14（断言更新记录：旧值 13 → 新值 14 → PRD 10.3）
+    assert LLM_PROMPT_VERSION == 15  # 6.1：14→15，标准深析使用完整归档自述
 
 
 def test_old_three_line_format_safely_misses(iso_dirs):

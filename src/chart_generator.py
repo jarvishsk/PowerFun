@@ -7,7 +7,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import pandas as pd
 import numpy as np
-from typing import Dict, List
+from typing import Dict, List, Optional
 from datetime import datetime, timedelta
 import logging
 import json
@@ -552,8 +552,23 @@ class ChartGenerator:
         if not has_vr and not has_gct:
             return {}
 
-        df = df.copy().sort_values('date')
+        df = df.copy().sort_values('date', kind='stable').reset_index(drop=True)
 
+        def rolling_valid_5(column):
+            """每个有效点仅使用当时及之前的 5 个有效值，不使用未来数据。"""
+            values = pd.to_numeric(df[column], errors='coerce')
+            result = pd.Series(np.nan, index=df.index, dtype=float)
+            history = []
+            for idx, value in values.items():
+                if pd.isna(value):
+                    continue
+                history.append(float(value))
+                if len(history) >= 5:
+                    result.at[idx] = float(np.mean(history[-5:]))
+            return result
+
+        vr_average = rolling_valid_5('vertical_ratio') if has_vr else None
+        gct_average = rolling_valid_5('ground_contact_time') if has_gct else None
         fig = make_subplots(specs=[[{"secondary_y": True}]])
 
         if has_vr:
@@ -561,10 +576,20 @@ class ChartGenerator:
                 x=df['date'].tolist(),
                 y=df['vertical_ratio'].tolist(),
                 mode='lines+markers',
-                name='垂直振幅比 (%)',
-                line=dict(color='#4169E1', width=2, shape='spline', smoothing=0.8),
-                marker=dict(size=6, color='#4169E1'),
-                hovertemplate="日期: %{x|%Y-%m-%d}<br>垂直振幅比: %{y:.1f}%<extra></extra>"
+                name='垂直振幅比·单次 (%)',
+                line=dict(color='#4169E1', width=1, shape='spline', smoothing=0.8),
+                marker=dict(size=5, color='#4169E1'), opacity=0.45,
+                customdata=vr_average.tolist(),
+                hovertemplate=("日期: %{x|%Y-%m-%d}<br>垂直振幅比: %{y:.1f}%"
+                               "<br>近 5 次均线: %{customdata:.1f}%<extra></extra>")
+            ), secondary_y=False)
+            fig.add_trace(go.Scatter(
+                x=df['date'].tolist(), y=vr_average.tolist(),
+                mode='lines', name='垂直振幅比·近 5 次均线',
+                line=dict(color='#214fbd', width=1),
+                connectgaps=False,
+                hovertemplate=("日期: %{x|%Y-%m-%d}<br>垂直振幅比近 5 次均线: %{y:.1f}%"
+                               "<extra></extra>")
             ), secondary_y=False)
 
         if has_gct:
@@ -572,10 +597,20 @@ class ChartGenerator:
                 x=df['date'].tolist(),
                 y=df['ground_contact_time'].tolist(),
                 mode='lines+markers',
-                name='触地时间 (ms)',
-                line=dict(color='#FF6B6B', width=2, dash='dash', shape='spline', smoothing=0.8),
-                marker=dict(size=6, color='#FF6B6B', symbol='diamond'),
-                hovertemplate="日期: %{x|%Y-%m-%d}<br>触地时间: %{y:.0f} ms<extra></extra>"
+                name='触地时间·单次 (ms)',
+                line=dict(color='#FF6B6B', width=1, dash='dash', shape='spline', smoothing=0.8),
+                marker=dict(size=5, color='#FF6B6B', symbol='diamond'), opacity=0.45,
+                customdata=gct_average.tolist(),
+                hovertemplate=("日期: %{x|%Y-%m-%d}<br>触地时间: %{y:.0f} ms"
+                               "<br>近 5 次均线: %{customdata:.0f} ms<extra></extra>")
+            ), secondary_y=True)
+            fig.add_trace(go.Scatter(
+                x=df['date'].tolist(), y=gct_average.tolist(),
+                mode='lines', name='触地时间·近 5 次均线',
+                line=dict(color='#c93838', width=1),
+                connectgaps=False,
+                hovertemplate=("日期: %{x|%Y-%m-%d}<br>触地时间近 5 次均线: %{y:.0f} ms"
+                               "<extra></extra>")
             ), secondary_y=True)
 
         # 双轴范围错开：VR 线压在下部、GCT 线抬在上部，避免视觉重叠（不改数据本身）
@@ -627,6 +662,13 @@ class ChartGenerator:
             return {}
 
         df = df.copy().sort_values('date')
+        # 6.2：仅以数据快照中最新活动日期为锚，展示层保留前 6 个自然月。
+        # 不回写主表，也不影响其他图表；有氧／无氧／合计／VO2max 共用此窗口。
+        latest_activity_date = pd.Timestamp(df['date'].max())
+        window_start = latest_activity_date - pd.DateOffset(months=6)
+        df = df[df['date'] >= window_start].copy()
+        if df.empty:
+            return {}
 
         # 计算有氧 + 无氧总和
         if has_aerobic and has_anaerobic:
@@ -722,14 +764,27 @@ class ChartGenerator:
 
         return self._to_js_dict(fig.to_dict())
 
+    @staticmethod
+    def _eff_temp_c(row) -> Optional[float]:
+        """有效气温（°C）：优先 Connect 活动天气（气象站实测），手表温度兜底。"""
+        w = row.get('weather_temp_c')
+        if w is not None and not pd.isna(w):
+            return float(w)
+        mn, mx = row.get('min_temperature'), row.get('max_temperature')
+        if mn is None or mx is None or pd.isna(mn) or pd.isna(mx):
+            return None
+        return (float(mn) + float(mx)) / 2
+
     def _prepare_temp_data(self, df: pd.DataFrame) -> pd.DataFrame:
         """准备气温+心率+配速的衍生数据"""
         if df.empty:
             return pd.DataFrame()
-        temp_df = df.dropna(subset=['min_temperature', 'max_temperature', 'avg_hr', 'avg_pace_sec']).copy()
+        temp_df = df.dropna(subset=['avg_hr', 'avg_pace_sec']).copy()
+        temp_df['_eff_temp'] = temp_df.apply(self._eff_temp_c, axis=1)
+        temp_df = temp_df.dropna(subset=['_eff_temp'])
         if len(temp_df) < 3:
             return pd.DataFrame()
-        temp_df['mid_temp'] = (temp_df['min_temperature'] + temp_df['max_temperature']) / 2
+        temp_df['mid_temp'] = temp_df['_eff_temp']
         temp_df['pace_min'] = temp_df['avg_pace_sec'] / 60.0
         # 效率 = 时速(m/h) ÷ 心率(bpm) = (3600×1000/配速秒) ÷ 心率 = 3600000 / (配速秒×心率)
         temp_df['hr_pace_ratio'] = 3600000.0 / (temp_df['avg_hr'] * temp_df['avg_pace_sec'])
@@ -770,8 +825,8 @@ class ChartGenerator:
         # 为每个跑类独立编号次数序列（按日期排序，该跑类自己的次数）
         # 同时构建气温数据（按日期，需要映射到各跑类的次数序号上）
         daily_temp = temp_df.groupby('date').agg(
-            min_temp=('min_temperature', 'min'),
-            max_temp=('max_temperature', 'max')
+            min_temp=('_eff_temp', 'min'),
+            max_temp=('_eff_temp', 'max')
         ).reset_index().sort_values('date')
 
         for cat in cat_order:
@@ -927,8 +982,10 @@ class ChartGenerator:
         if len(valid) < 3:
             return {}
 
-        # 计算 beats/km
+        # 计算 beats/km；全部跑类混合后按日期向后滚动 5 次求平均
         valid['beats_km'] = valid['avg_hr'] * (valid['avg_pace_sec'] / 60.0)
+        valid = valid.sort_values('date', kind='stable').reset_index(drop=True)
+        valid['beats_km_ma5'] = valid['beats_km'].rolling(window=5, min_periods=5).mean()
 
         # y 轴动态范围：按数据 min/max 加 9% padding，保证极端值完整可见（无硬编码下限）
         vmin = float(valid['beats_km'].min())
@@ -936,11 +993,8 @@ class ChartGenerator:
         ypad = max(vmax - vmin, 1.0) * 0.09
         beats_yaxis_range = [vmin - ypad, vmax + ypad]
 
-        # 计算气温
-        has_temp = 'min_temperature' in valid.columns and 'max_temperature' in valid.columns
-        if has_temp:
-            temp_mask = valid['min_temperature'].notna() & valid['max_temperature'].notna()
-            valid.loc[temp_mask, 'avg_temperature'] = (valid.loc[temp_mask, 'min_temperature'] + valid.loc[temp_mask, 'max_temperature']) / 2
+        # 计算气温（优先 Connect 气象站实测）
+        valid['avg_temperature'] = valid.apply(self._eff_temp_c, axis=1)
 
         # 跑类列表
         cat_list = [c for c in ['easy_run', 'aerobic_run', 'lsd', 'race']
@@ -952,7 +1006,8 @@ class ChartGenerator:
         fig = go.Figure()
 
         # 气温色带范围（全局统一）
-        if has_temp and valid['avg_temperature'].notna().any():
+        has_temp = valid['avg_temperature'].notna().any()
+        if has_temp:
             cmin = valid['avg_temperature'].min() - 2
             cmax = valid['avg_temperature'].max() + 2
         else:
@@ -999,21 +1054,32 @@ class ChartGenerator:
                 ], axis=-1),
             ))
 
+        # 全部跑类混合的近 5 次均线；单跑类筛选时隐藏，避免误认为该跑类均线
+        fig.add_trace(go.Scatter(
+            x=valid['date'].tolist(),
+            y=valid['beats_km_ma5'].tolist(),
+            mode='lines',
+            name='近 5 次均线（全跑类）',
+            line=dict(color='#C0392B', width=1),
+            connectgaps=False,
+            hovertemplate=('日期: %{x|%Y-%m-%d}<br>'
+                           '全跑类近 5 次平均心率成本: %{y:.0f} beats/km<extra></extra>'),
+        ))
+
         # 可见性矩阵
         visibility_matrix = {}
-        # "全部"：显示所有跑类
-        all_vis = [True] * len(cat_list)
+        # "全部"：显示所有跑类散点和全跑类均线
+        all_vis = [True] * (len(cat_list) + 1)
         visibility_matrix['all'] = all_vis
         for cat in cat_list:
-            vis = [False] * len(cat_list)
+            vis = [False] * (len(cat_list) + 1)
             for i, c2 in enumerate(cat_list):
                 if c2 == cat:
                     vis[i] = True
             visibility_matrix[cat] = vis
 
-        # 平均值标注
-        easy_df = valid[valid['category'] == 'easy_run']
-        avg_beats = easy_df['beats_km'].mean() if len(easy_df) > 0 else valid['beats_km'].mean()
+        # 右上角总体平均值同样混合全部跑类
+        avg_beats = valid['beats_km'].mean()
         fig.add_annotation(
             x=1.0, y=1.0, xref='paper', yref='paper',
             text=f'Avg: {avg_beats:.0f} beats/km',
@@ -1167,7 +1233,7 @@ class ChartGenerator:
             return {}
 
         # 取气温中值作为该次跑步的代表温度，四舍五入到整数
-        temp_df['round_temp'] = ((temp_df['min_temperature'] + temp_df['max_temperature']) / 2).round(0).astype(int)
+        temp_df['round_temp'] = temp_df['mid_temp'].round(0).astype(int)
 
         # 只取轻松跑（数据最充分）
         easy = temp_df[temp_df['category_name'] == '轻松跑']
@@ -1323,6 +1389,30 @@ class ChartGenerator:
         # 保守兜底：若全部被过滤则回退原样本
         return filtered if not filtered.empty else df
 
+    @staticmethod
+    def _add_band_tail_note(fig, raw_p20: list, total_km: int) -> None:
+        """阴影带尾部缺带时在图上直接注明原因（避免看起来像数据/图坏了）。
+
+        2026-12-25：P20-P80 门槛 ≥10 个完整公里样本不降低，仅加视觉说明。
+        """
+        covered = [i + 1 for i, v in enumerate(raw_p20) if v is not None]
+        missing = [k for k in range(1, total_km + 1) if k not in covered]
+        if not missing or len(missing) >= total_km:
+            # 全部缺失或中间零散缺失：不加尾部专属注释
+            return
+        # 仅处理尾部连续缺失
+        tail_start = min(missing)
+        if missing != list(range(tail_start, total_km + 1)):
+            return
+        txt = (f"{tail_start}km 后完整历史样本<10，未绘区间带" if tail_start < total_km
+               else f"{tail_start}km 完整历史样本<10，未绘区间带")
+        fig.add_annotation(
+            x=total_km, y=1.0, xref='x', yref='paper',
+            text=txt, showarrow=False, xanchor='right', yanchor='top',
+            font=dict(size=11, color='#888888'),
+            bgcolor='rgba(255,255,255,0.85)',
+        )
+
     def _compute_total_km(self, lap_data: list[dict]) -> int:
         """根据分圈数据计算总距离，向下取整为整数KM"""
         total_m = sum(lap.get('distance_m', 0) for lap in lap_data)
@@ -1378,6 +1468,7 @@ class ChartGenerator:
                 hist_median_pace.append(e.get('median_pace'))
                 hist_p20_pace.append(e.get('p20_pace'))
                 hist_p80_pace.append(e.get('p80_pace'))
+            raw_hist_p20_pace = list(hist_p20_pace)
 
             # 边缘平滑：P20/P80 数组做窗口=3 居中滚动均值（端点窗口截断，None 跳过不填 0）
             hist_p20_pace = self._smooth_centered_3(hist_p20_pace)
@@ -1470,6 +1561,7 @@ class ChartGenerator:
                 **self._common_layout_style,
             )
             
+            self._add_band_tail_note(fig, raw_hist_p20_pace, total_km)
             fig_dict = self._to_js_dict(fig.to_dict())
             return json.dumps(fig_dict, ensure_ascii=False)
         except Exception as e:
@@ -1524,6 +1616,7 @@ class ChartGenerator:
                 hist_median_hr.append(e.get('median_hr'))
                 hist_p20_hr.append(e.get('p20_hr'))
                 hist_p80_hr.append(e.get('p80_hr'))
+            raw_hist_p20_hr = list(hist_p20_hr)
 
             # 边缘平滑：P20/P80 数组做窗口=3 居中滚动均值（端点窗口截断，None 跳过不填 0）
             hist_p20_hr = self._smooth_centered_3(hist_p20_hr)
@@ -1607,6 +1700,7 @@ class ChartGenerator:
                 **self._common_layout_style,
             )
             
+            self._add_band_tail_note(fig, raw_hist_p20_hr, total_km)
             fig_dict = self._to_js_dict(fig.to_dict())
             return json.dumps(fig_dict, ensure_ascii=False)
         except Exception as e:
@@ -1630,19 +1724,16 @@ class ChartGenerator:
         # 按分类过滤
         category_df = df[df['category'] == category].copy()
         
-        # 过滤有效数据
+        # 过滤有效数据（气温优先气象站实测，手表温度兜底）
         category_df = category_df[
             (category_df['avg_power'] > 0) &
-            (category_df['avg_hr'].notna()) &
-            (category_df['min_temperature'].notna()) &
-            (category_df['max_temperature'].notna())
+            (category_df['avg_hr'].notna())
         ].copy()
+        category_df['mid_temp'] = category_df.apply(self._eff_temp_c, axis=1)
+        category_df = category_df[category_df['mid_temp'].notna()].copy()
         
         if len(category_df) < 5:  # 至少5个样本
             return {}
-        
-        # 计算中值气温
-        category_df['mid_temp'] = (category_df['min_temperature'] + category_df['max_temperature']) / 2
         
         # 按5W分箱功率
         category_df['power_bin'] = (category_df['avg_power'] / 5).round() * 5

@@ -1,7 +1,7 @@
 # PowerFun 5.0 总体优化方案与执行索引
 
 - 日期：2026-11-13
-- 当前版本：5.0.2
+- 当前版本：6.2
 - 目标版本：5.0
 - 执行方式：一次只下发一个 PRD；执行会话落实；主会话验收合格后再下发下一 PRD
 - 总审查报告：[PowerFun 5.0 项目审查报告](../audits/2026-11-13-powerfun-5.0-review.md)
@@ -48,6 +48,9 @@
 | 发布 | 全量回归、文档同步、产品版本 4.1→5.0 | [5.0 发布验收清单](powerfun-5.0-release-acceptance.md) | 已验收通过（PowerFun 5.0 发布完成） |
 | 5.0.1 修复 | 稀疏赛事分圈证据统一、跨全年描述性兜底、空状态与 Prompt 缓存修复 | [5.0.1 PRD](powerfun-5.0.1-sparse-race-evidence-fix.md) | 已验收通过（142 项测试；PowerFun 5.0.1 发布完成） |
 | 5.0.2 修复 | 同距离比赛参照、技术变化解释、比赛问题分类、结构化计划与点评语义验收 | [5.0.2 PRD](powerfun-5.0.2-race-coaching-evidence.md)；[最终验收](../audits/2026-11-15-powerfun-5.0.2-final-acceptance.md) | 已验收通过（170 项测试、98 项回放；PowerFun 5.0.2 发布完成） |
+| 6.0 | FIT 归档、record 确定性分析、精确 Pa:Hr、工作/恢复段、比赛复盘、三时间口径、数据血缘与三报告互链 | [6.0 PRD](powerfun-6.0-fit-record-focus-report.md)；[实施与复验](../audits/2026-11-19-powerfun-6.0-acceptance.md)；[生产接入核对](../audits/2026-11-19-powerfun-6.0-production-rollout.md) | 已实施；237 项测试及 24 项独立复验探针通过 |
+| 6.1 | 跑者自述按活动归档、两类报告自动复用完整原文、历史回填、全部自述搜索汇总 | [6.1 PRD](powerfun-6.1-runner-notes-archive.md) | 已实施 |
+| 6.2 | 训练效果近半年、跑姿近 5 次均线、重点报告关键对比、表格渲染、检查点执行结论与合并过程图；后续修正心率成本为全跑类近 5 次均线与整体平均 | [6.2 PRD](powerfun-6.2-trend-focus-comparison.md)；[验收记录](../audits/2026-11-22-powerfun-6.2-acceptance.md) | 已验收通过（271 项测试；综合报告已补刷） |
 
 第二批不得提前由第一批执行会话顺带实现，以便分别判断“课型修正造成的变化”和“统计门槛造成的变化”。
 
@@ -116,6 +119,11 @@
 - `docs/audits/2026-11-15-powerfun-5.0.1-sparse-race-acceptance.md`：5.0.1 最终验收记录；
 - `docs/audits/2026-11-15-powerfun-race-analysis-review.md`：横店半马教练点评复核及老板补充决策；
 - `docs/prd/powerfun-5.0.2-race-coaching-evidence.md`：同距离比赛参照、技术解释与点评语义修复执行 PRD。
+
+6.0 新增（FIT record 重点专项分析）：
+
+- `docs/prd/powerfun-6.0-fit-record-focus-report.md`：6.0 执行 PRD（F1—F7：FIT 归档、record 确定性分析、精确 Pa:Hr、工作/恢复段、比赛精细复盘、三时间口径、数据血缘）；
+- `docs/audits/2026-11-19-powerfun-6.0-acceptance.md`：6.0 一次性实施与隔离验收记录。
 
 历史项目文档已迁入：
 

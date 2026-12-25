@@ -17,3 +17,62 @@ pa_hr_laps = [5, 11]
 
 [activities."656543045"]
 category = "intensity_run"
+# 6.0 F4 人工工作/恢复段（2026-10-29 间歇 5×1km）：
+# 边界依据 FIT timer stop/start 事件 + FIT 内本人工确认，本地时间 Asia/Shanghai(+08)。
+# 起跑 20:11:29，每段 1km 快段 + 段间停表恢复；无 FIT 官方 workout_step/rest 标记，
+# 属人工配置证据（evidence=manual_config），仅明确配置时使用、绝不自动猜组。
+[[activities."656543045".work_segments]]
+label = "1km 快段 #1"
+start_local = "2026-10-29 20:36:09"
+end_local = "2026-10-29 20:40:52"
+
+[[activities."656543045".recovery_segments]]
+label = "恢复 #1（停表）"
+start_local = "2026-10-29 20:40:52"
+end_local = "2026-10-29 20:42:41"
+
+[[activities."656543045".work_segments]]
+label = "1km 快段 #2"
+start_local = "2026-10-29 20:42:41"
+end_local = "2026-10-29 20:47:24"
+
+[[activities."656543045".recovery_segments]]
+label = "恢复 #2（停表）"
+start_local = "2026-10-29 20:47:24"
+end_local = "2026-10-29 20:49:11"
+
+[[activities."656543045".work_segments]]
+label = "1km 快段 #3"
+start_local = "2026-10-29 20:49:11"
+end_local = "2026-10-29 20:53:46"
+
+[[activities."656543045".recovery_segments]]
+label = "恢复 #3（停表）"
+start_local = "2026-10-29 20:53:46"
+end_local = "2026-10-29 20:55:37"
+
+[[activities."656543045".work_segments]]
+label = "1km 快段 #4"
+start_local = "2026-10-29 20:55:37"
+end_local = "2026-10-29 21:00:13"
+
+[[activities."656543045".recovery_segments]]
+label = "恢复 #4（停表）"
+start_local = "2026-10-29 21:00:13"
+end_local = "2026-10-29 21:01:51"
+
+[[activities."656543045".work_segments]]
+label = "1km 快段 #5"
+start_local = "2026-10-29 21:01:51"
+end_local = "2026-10-29 21:07:06"
+
+[activities."663963971"]
+category = "tempo_run"
+# 跑者明确自述：3km 热身 + 1km 渐加速 + 7km@4:50 + 返程。
+# 节奏工作段按该课程结构对应 record 累计距离 4km—11km；时间为本地 Asia/Shanghai(+08)。
+pa_hr_laps = [5, 11]
+
+[[activities."663963971".work_segments]]
+label = "7km 节奏工作段"
+start_local = "2026-11-19 19:46:05"
+end_local = "2026-11-19 20:19:59"
